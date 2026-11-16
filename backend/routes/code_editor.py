@@ -18,6 +18,7 @@ from util.url_utils import validate_ollama_url
 from util.submission_files import resolve_submission_name
 from routes.submission import lock_student_submissions
 from util.sandbox import SANDBOX_USER, container_run_kwargs, run_autograder_command
+from util.results import results_score
 from ai_feedback.integration import (
     async_get_ai_feedback,
     build_claude_messages_payload,
@@ -488,7 +489,7 @@ def submit_code():
             assignment_id=assignment_id,
             student_code_file=content.encode('utf-8'),
             results=open(host_results_json_path, 'rb').read(),
-            score=result_data.get('score'),
+            score=results_score(result_data, default=None),
             execution_time=float(result_data.get('execution_time', 0)),
             submitted_at=datetime.now(timezone.utc),
             active=True,
@@ -878,20 +879,25 @@ def run_code():
         assignment.autograder_image_name if has_autograder
         else _DEFAULT_PYTHON_IMAGE
     )
-    try:
-        stdout_text, stderr_text, return_code = _run_code_in_container(
-            run_image, content, file_name, timeout,
-        )
-    except Exception as e:
-        # Log details server-side but return sanitized error to client
-        logger.error(f"RUN_CODE error: {e}", exc_info=True)
-        return jsonify({
-            "output": "An error occurred while running your code. Please try again.",
-            "programOutput": "",
-            "passed": False,
-            "score": 0,
-            "tests": [],
-        }), 200
+    # Only Python files can be run directly; other languages (e.g. Java)
+    # get just the autograder's test results below.
+    if file_name.lower().endswith(".py"):
+        try:
+            stdout_text, stderr_text, return_code = _run_code_in_container(
+                run_image, content, file_name, timeout,
+            )
+        except Exception as e:
+            # Log details server-side but return sanitized error to client
+            logger.error(f"RUN_CODE error: {e}", exc_info=True)
+            return jsonify({
+                "output": "An error occurred while running your code. Please try again.",
+                "programOutput": "",
+                "passed": False,
+                "score": 0,
+                "tests": [],
+            }), 200
+    else:
+        stdout_text, stderr_text, return_code = "", "", None
 
     # Build the human-readable output string from stdout / stderr
     output_parts = []
@@ -900,7 +906,12 @@ def run_code():
     if stderr_text.strip():
         output_parts.append("--- stderr ---\n" + stderr_text)
     program_output = "\n".join(output_parts).strip()
-    if not program_output:
+    if return_code is None:
+        program_output = (
+            "(Only Python files run directly. Showing autograder test results.)" if has_autograder
+            else "(Only Python files can be run without an autograder.)"
+        )
+    elif not program_output:
         program_output = "(no output)"
 
     # ------------------------------------------------------------------
@@ -922,7 +933,7 @@ def run_code():
 
         if result_data is not None:
             tests = result_data.get("tests", [])
-            score = result_data.get("score", 0)
+            score = results_score(result_data, default=0)
             # Use autograder score to determine pass/fail when available
             passed = score > 0 or return_code == 0
             # If autograder produced its own output, append it

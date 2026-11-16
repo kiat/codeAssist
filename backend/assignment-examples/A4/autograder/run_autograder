@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Grades A4 (Fractions). Writes /autograder/results/results.json in Gradescope format.
+#
+# Students submit Fraction.java and FractionCalculator.java, either as two
+# files or inside a .zip (folders inside the zip are fine). Missing files and
+# compile errors are reported to the student instead of failing the run.
+set -u
+
+REQUIRED_FILES="Fraction.java FractionCalculator.java"
+TEST_CLASSES="FractionTest FractionCalculatorTest"
+# Must equal the sum of @GradedTest points in src/tests.
+TOTAL_POINTS=20
+
+SOURCE=/autograder/source
+RESULTS=/autograder/results/results.json
+CLASSPATH_LIBS="$SOURCE/lib/junit-4.13.2.jar:$SOURCE/lib/hamcrest-core-1.3.jar"
+
+# Grading runs as an unprivileged user, so build in a fresh temp directory.
+WORK=$(mktemp -d)
+mkdir -p "$WORK/student" "$WORK/classes"
+
+# Writes a results.json with one failed test explaining why nothing was graded.
+fail_all() {
+    python3 - "$RESULTS" "$TOTAL_POINTS" "$1" "$2" <<'PY'
+import json, sys
+path, total, name, output = sys.argv[1], float(sys.argv[2]), sys.argv[3], sys.argv[4]
+with open(path, "w") as f:
+    json.dump({"score": 0, "visibility": "visible", "tests": [
+        {"name": name, "score": 0, "max_score": total, "status": "failed", "output": output[:4000]}
+    ]}, f)
+PY
+    exit 0
+}
+
+shopt -s nullglob
+for archive in /autograder/submission/*.zip; do
+    unzip -o -j -q "$archive" '*.java' -x '__MACOSX/*' '*/._*' '._*' -d "$WORK/student" 2>/dev/null
+done
+for file in /autograder/submission/*.java; do
+    cp "$file" "$WORK/student/"
+done
+
+missing=""
+for name in $REQUIRED_FILES; do
+    [ -f "$WORK/student/$name" ] || missing="$missing $name"
+done
+if [ -n "$missing" ]; then
+    fail_all "Required files" "Missing:$missing. Submit Fraction.java and FractionCalculator.java (as two files or in one .zip)."
+fi
+
+cd "$WORK/student"
+if ! javac -encoding UTF-8 -d "$WORK/classes" -cp "$CLASSPATH_LIBS" \
+        *.java "$SOURCE"/src/grader/*.java "$SOURCE"/src/tests/*.java > "$WORK/javac.log" 2>&1; then
+    # Show paths relative to the student's files, not the autograder's.
+    fail_all "Compilation" "Your code did not compile:
+$(sed -e "s#$WORK/student/##g" -e "s#$SOURCE/src/##g" "$WORK/javac.log")"
+fi
+
+java -cp "$WORK/classes:$CLASSPATH_LIBS" grader.Runner "$RESULTS" $TEST_CLASSES \
+    || fail_all "Test run" "The tests could not run. Please contact your instructor."

@@ -3308,3 +3308,92 @@ def test_grade_script_kills_only_sandbox_user_processes(app):
     lines = _grade_script_lines()
     assert "kill -9 -1 2>/dev/null" not in lines
     assert sum(line == kill for line in lines) == 2
+
+
+def _capture_dockerfile(mocker):
+    """Patch the Docker client so images.build records the Dockerfile, then fails the build."""
+    captured = {}
+
+    def fake_build(path, tag):
+        with open(os.path.join(path, "Dockerfile")) as f:
+            captured["dockerfile"] = f.read()
+        raise docker.errors.BuildError("stop after capture", build_log=[])
+
+    docker_client = mocker.patch("routes.submission.get_docker_client").return_value
+    docker_client.images.build.side_effect = fake_build
+    return captured
+
+
+def test_upload_assignment_autograder_uses_shared_dockerfile(client, mocker, login_as):
+    from util.autograder_images import autograder_dockerfile
+
+    assignment_id = str(uuid.uuid4())
+    fake_assignment = mocker.Mock(id=assignment_id, course_id="course1")
+    mock_query = mocker.patch("routes.submission.db.session.query")
+    mock_query.return_value.filter_by.return_value.first.return_value = fake_assignment
+    mocker.patch("util.auth.get_user_course_role", return_value="instructor")
+    login_as("instructor1")
+    captured = _capture_dockerfile(mocker)
+
+    try:
+        response = client.post(
+            "/upload_assignment_autograder",
+            data={
+                "file": (io.BytesIO(b"PK"), "autograder.zip"),
+                "assignment_id": assignment_id,
+                "autograder_timeout": "60",
+            },
+            content_type="multipart/form-data",
+        )
+    finally:
+        _cleanup_submission_dirs(assignment_id)
+
+    assert response.status_code == 500
+    assert captured["dockerfile"] == autograder_dockerfile("autograder.zip")
+
+
+def test_test_autograder_submission_uses_shared_dockerfile(client, mocker, login_as):
+    from util.autograder_images import autograder_dockerfile
+
+    mocker.patch("util.auth.get_user_course_role", return_value="instructor")
+    login_as("instructor1")
+    captured = _capture_dockerfile(mocker)
+
+    with pytest.raises(docker.errors.BuildError):
+        client.post(
+            "/test_autograder_submission",
+            data={
+                "submission_file": (io.BytesIO(b"print('hi')"), "calculator.py"),
+                "autograder_zip": (io.BytesIO(b"PK"), "autograder.zip"),
+                "course_id": "course1",
+            },
+            content_type="multipart/form-data",
+        )
+
+    assert captured["dockerfile"] == autograder_dockerfile("autograder.zip")
+
+
+def test_grading_scores_results_without_top_level_score(app, mocker):
+    """Gradescope's Java sample writes per-test scores only; the total is their sum."""
+    from routes.submission import grade_staged_submission, GRADE_OUTCOME_GRADED
+    from util.timing import StepTimer
+
+    assignment = mocker.Mock(id=str(uuid.uuid4()), autograder_timeout=30)
+    mocker.patch("routes.submission.db.session.rollback")
+    mocker.patch("routes.submission.get_or_create_assignment_container", return_value=mocker.Mock())
+    mocker.patch(
+        "routes.submission.run_grading",
+        return_value=mocker.Mock(
+            returncode=0,
+            stderr=b"",
+            stdout=(
+                b'{"execution_time": 12, "tests": [{"name": "a", "score": 1.0, "max_score": 1.0},'
+                b' {"name": "b", "score": 0.0, "max_score": 1.0}, {"name": "c", "score": 1.0, "max_score": 1.0}]}'
+            ),
+        ),
+    )
+
+    outcome = grade_staged_submission(assignment, "/tmp/IntList.java", "IntList.java", StepTimer())
+
+    assert outcome.kind == GRADE_OUTCOME_GRADED
+    assert outcome.score == 2.0

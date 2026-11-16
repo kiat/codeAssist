@@ -1219,3 +1219,68 @@ def test_run_code_uses_required_file_name(client, mocker):
 
     assert resp.status_code == 200
     assert run.call_args.args[2] == "calculator.py"
+
+
+
+def _open_run_assignment(mocker):
+    from datetime import datetime, timezone, timedelta
+
+    assignment = mocker.Mock()
+    assignment.enable_code_editor = True
+    assignment.published = True
+    assignment.late_submission = False
+    assignment.published_date = datetime.now(timezone.utc) - timedelta(days=1)
+    assignment.due_date = datetime.now(timezone.utc) + timedelta(days=1)
+    assignment.late_due_date = None
+    assignment.autograder_image_name = "autograder-java"
+    assignment.autograder_timeout = 30
+    return assignment
+
+
+def test_run_code_java_skips_python_and_uses_autograder_tests(client, mocker):
+    mocker.patch("routes.code_editor._verify_student")
+    mocker.patch("routes.code_editor._check_run_code_rate_limit")
+    mocker.patch("routes.code_editor._verify_enrollment")
+    mock_query = mocker.patch("routes.code_editor.db.session.query")
+    mock_query.return_value.filter_by.return_value.first.side_effect = [_open_run_assignment(mocker), None]
+    direct_run = mocker.patch("routes.code_editor._run_code_in_container")
+    mocker.patch("routes.code_editor._run_autograder_in_container", return_value={
+        "tests": [{"name": "a", "score": 1.0, "max_score": 1.0}, {"name": "b", "score": 1.0, "max_score": 1.0}],
+    })
+
+    resp = client.post("/run_code", json={
+        "student_id": "stu-1",
+        "assignment_id": "asgn-1",
+        "content": "public class IntList {}",
+        "file_name": "IntList.java",
+    })
+
+    assert resp.status_code == 200
+    body = resp.get_json()
+    direct_run.assert_not_called()
+    assert body["score"] == 2.0
+    assert body["passed"] is True
+    assert len(body["tests"]) == 2
+    assert "Only Python files run directly" in body["output"]
+
+
+def test_run_code_python_still_runs_directly(client, mocker):
+    mocker.patch("routes.code_editor._verify_student")
+    mocker.patch("routes.code_editor._check_run_code_rate_limit")
+    mocker.patch("routes.code_editor._verify_enrollment")
+    mock_query = mocker.patch("routes.code_editor.db.session.query")
+    mock_query.return_value.filter_by.return_value.first.side_effect = [_open_run_assignment(mocker), None]
+    direct_run = mocker.patch("routes.code_editor._run_code_in_container", return_value=("hi\n", "", 0))
+    mocker.patch("routes.code_editor._run_autograder_in_container", return_value={"score": 5, "tests": []})
+
+    resp = client.post("/run_code", json={
+        "student_id": "stu-1",
+        "assignment_id": "asgn-1",
+        "content": "print('hi')",
+        "file_name": "solution.py",
+    })
+
+    assert resp.status_code == 200
+    direct_run.assert_called_once()
+    assert resp.get_json()["output"].startswith("hi")
+    assert resp.get_json()["score"] == 5

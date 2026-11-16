@@ -30,6 +30,8 @@ from util.sandbox import (
     container_sandbox_is_stale,
     run_autograder_command,
 )
+from util.results import results_score
+from util.autograder_images import autograder_dockerfile
 from datetime import datetime, timezone
 from sqlalchemy import desc, func, text
 from ai_feedback.integration import async_get_ai_feedback
@@ -503,7 +505,7 @@ def grade_staged_submission(assignment, file_path, filename, timer):
         results_payload = json.loads(results_json_content)
         if not isinstance(results_payload, dict):
             raise ValueError("results.json is not a JSON object")
-        score = results_payload["score"]
+        score = results_score(results_payload)
     except (json.JSONDecodeError, ValueError, KeyError, TypeError) as exc:
         logger.warning(
             "Autograder returned unusable results for assignment %s: %s",
@@ -1085,17 +1087,7 @@ def upload_assignment_autograder():
         raise NotFoundError("Assignment not found")
 
     # Write Dockerfile
-    dockerfile_content = """
-    FROM python:3.9-slim
-    RUN apt-get update && apt-get install -y --no-install-recommends python3-pip python3-dev unzip && rm -rf /var/lib/apt/lists/*
-    COPY *.zip /autograder/
-    RUN unzip /autograder/*.zip -d /autograder/source && \\
-        chmod +x /autograder/source/setup.sh && /autograder/source/setup.sh && \\
-        chmod +x /autograder/source/run_autograder && \\
-        mkdir -p /autograder/results /autograder/submission
-    WORKDIR /autograder
-    CMD ["/bin/bash", "/autograder/source/run_autograder"]
-    """
+    dockerfile_content = autograder_dockerfile(filename)
     with open(os.path.join(assignment_dir, 'Dockerfile'), 'w') as f:
         f.write(dockerfile_content)
 
@@ -1995,7 +1987,7 @@ def rerun_submission_autograder():
         file.write(results_json_content)
 
     submission_to_rerun.results = results_json_content.encode()
-    submission_to_rerun.score = parsed_results.get("score")
+    submission_to_rerun.score = results_score(parsed_results, default=None)
     try:
         submission_to_rerun.execution_time = float(
             parsed_results.get("execution_time", 0) or 0
@@ -2142,17 +2134,7 @@ def test_autograder_submission():
     autograder_zip.save(autograder_path)
 
     # Write Dockerfile
-    dockerfile_content = f"""
-    FROM python:3.9-slim
-    RUN apt-get update && apt-get install -y --no-install-recommends python3-pip python3-dev unzip && rm -rf /var/lib/apt/lists/*
-    COPY {os.path.basename(autograder_path)} /autograder/
-    RUN unzip /autograder/{os.path.basename(autograder_path)} -d /autograder/source && \
-        chmod +x /autograder/source/setup.sh && /autograder/source/setup.sh && \
-        chmod +x /autograder/source/run_autograder && \
-        mkdir -p /autograder/results /autograder/submission
-    WORKDIR /autograder
-    CMD ["/bin/bash", "/autograder/source/run_autograder"]
-    """
+    dockerfile_content = autograder_dockerfile(os.path.basename(autograder_path))
     with open(os.path.join(temp_dir, 'Dockerfile'), 'w') as f:
         f.write(dockerfile_content)
 
@@ -2205,6 +2187,6 @@ def test_autograder_submission():
     return jsonify({
         "message": "Dry run successful",
         "results": result_json,
-        "score": result_json.get("score"),
+        "score": results_score(result_json, default=None),
         "active": result_json.get("active")
     }), 200

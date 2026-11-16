@@ -59,6 +59,8 @@ Every code-execution path (`upload_submission`, `submit_code`, `run_code`, `reru
 
 Every `containers.run` that can execute student or autograder code must pass `**container_run_kwargs()` from `util/sandbox.py`. That turns off network access, sets memory, CPU and process limits, drops all capabilities except the few a root `docker exec` needs, and sets `no-new-privileges`. The autograder itself runs as uid 65534. Persistent assignment containers use `_GRADE_SCRIPT` in `submission.py`, and one-off containers use `run_autograder_command()`. The limits are configurable through `SANDBOX_*` env vars in `config.py`. When you change the limits, bump `SANDBOX_VERSION` so existing assignment containers get recreated.
 
+Autograder images are built from `util/autograder_images.py::autograder_dockerfile` (Ubuntu 22.04, like Gradescope, so Gradescope Java zips that `apt-get install` a JDK work). Read scores with `util/results.py::results_score`, not `results["score"]`: Gradescope allows a `results.json` with only per-test scores. `backend/assignment-examples/` has A1-A3 (Python) and A4 (Java, multi-file). `test/it/test_autograder_examples_docker_it.py` grades them in real containers.
+
 ### Frontend structure
 React app under `frontend/src/`, pages under `pages/` (role-scoped: `instructor/`, `admin/`, `student/`), reusable pieces under `components/`. The code editor page (`pages/codeEditor/index.js`) composes `CodeEditor.js` (CodeMirror 6) and `AIChatPanel.js` side by side; `AIFeedbackSettingsSection.js` is the reusable instructor-side AI config block shared between `CreateAssignment.js` and `pages/assignmentSettings/index.js`. See `docs/ai/code-editor-feedback.md` for the editor's data flow.
 
