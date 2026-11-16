@@ -129,4 +129,26 @@ describe("TestResultsDisplay AI feedback", () => {
     await user.click(screen.getByText("data.bin"));
     expect(await screen.findByText("This file is not text, so it cannot be shown here.")).toBeInTheDocument();
   });
+
+  it("shows a notebook submission as cells, not JSON", async () => {
+    const user = userEvent.setup();
+    const notebook = JSON.stringify({ cells: [{ cell_type: "code", source: "def mean(xs): pass", outputs: [] }] });
+    const data = {
+      score: 2,
+      results: { tests: [] },
+      student_code_file: notebook,
+      file_name: "stats.ipynb",
+      source_files: [{ path: "stats.ipynb", content: notebook }],
+    };
+
+    render(
+      <GlobalContext.Provider value={{ userInfo: { id: "user-1" }, courseInfo: {} }}>
+        <TestResultsDisplay viewMode="Code" score={2} totalPoints={20} data={data} />
+      </GlobalContext.Provider>
+    );
+
+    await user.click(await screen.findByText("stats.ipynb"));
+    expect(await screen.findByTestId("notebook-view")).toHaveTextContent("def mean(xs): pass");
+    expect(screen.queryByText(/"cell_type"/)).toBeNull();
+  });
 });

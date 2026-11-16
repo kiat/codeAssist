@@ -139,3 +139,12 @@ test("closing a tab switches to another open tab", () => {
   expect(state().activePath).toBe("main.py");
   expect(screen.getAllByRole("tab").map((t) => t.getAttribute("title"))).toEqual(["main.py"]);
 });
+
+test("a notebook opens read-only with a pointer to file upload", () => {
+  const notebook = JSON.stringify({ cells: [{ cell_type: "code", source: "x = 1", outputs: [] }] });
+  render(<Harness initialFiles={[{ path: "stats.ipynb", content: notebook }]} />);
+
+  expect(screen.queryByTestId("monaco-editor")).toBeNull();
+  expect(screen.getByText("Notebooks are read-only here")).toBeInTheDocument();
+  expect(screen.getByTestId("notebook-view")).toHaveTextContent("x = 1");
+});

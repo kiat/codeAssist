@@ -49,3 +49,88 @@ def test_a4_total_points_matches_tests():
         points += sum(float(p) for p in annotated)
 
     assert points == total
+
+
+# ---------------------------------------------------------------------------
+# A5: Jupyter notebook example
+# ---------------------------------------------------------------------------
+
+A5_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "assignment-examples", "A5")
+A5_SOURCE = os.path.join(A5_DIR, "autograder")
+A5_ZIP = os.path.join(A5_DIR, "A5.zip")
+
+
+def _folder_files(folder):
+    files = {}
+    for root, _, names in os.walk(folder):
+        for name in names:
+            if name == ".DS_Store" or "__pycache__" in root:
+                continue
+            path = os.path.join(root, name)
+            with open(path, "rb") as f:
+                files[os.path.relpath(path, folder).replace(os.sep, "/")] = f.read()
+    return files
+
+
+def test_a5_zip_matches_autograder_folder():
+    with zipfile.ZipFile(A5_ZIP) as zf:
+        zipped = {info.filename: zf.read(info) for info in zf.infolist() if not info.is_dir()}
+    assert zipped == _folder_files(A5_SOURCE), "Rebuild A5.zip from autograder/ (see A5/README.md)"
+
+
+def test_a5_scripts_are_executable_and_at_zip_root():
+    with zipfile.ZipFile(A5_ZIP) as zf:
+        for name in ("setup.sh", "run_autograder"):
+            assert zf.getinfo(name).external_attr >> 16 & stat.S_IXUSR, f"{name} must be executable in A5.zip"
+
+
+def _a5_modules():
+    import importlib.util
+    import sys
+
+    sys.modules.pop("tests", None)
+    spec = importlib.util.spec_from_file_location("tests", os.path.join(A5_SOURCE, "tests.py"))
+    tests = importlib.util.module_from_spec(spec)
+    sys.modules["tests"] = tests
+    spec.loader.exec_module(tests)
+    return tests
+
+
+def _load_notebook_code(name):
+    import json
+    import types
+
+    with open(os.path.join(A5_DIR, name)) as f:
+        notebook = json.load(f)
+    source = "\n".join(
+        "".join(cell["source"]) if isinstance(cell["source"], list) else cell["source"]
+        for cell in notebook["cells"]
+        if cell["cell_type"] == "code"
+    )
+    module = types.ModuleType("nb")
+    exec(compile(source, name, "exec"), module.__dict__)
+    return module
+
+
+def _score(tests, module):
+    score = 0
+    for _name, points, check in tests.TESTS:
+        try:
+            check(module)
+            score += points
+        except Exception:  # AssertionError or the template's None
+            pass
+    return score
+
+
+def test_a5_points_add_up_to_20():
+    tests = _a5_modules()
+    with open(os.path.join(A5_SOURCE, "grade_notebook.py")) as f:
+        runs_points = float(re.search(r"^RUNS_POINTS = (\d+)$", f.read(), re.M).group(1))
+    assert runs_points + sum(points for _, points, _ in tests.TESTS) == 20
+
+
+def test_a5_solution_passes_and_template_fails_every_check():
+    tests = _a5_modules()
+    assert _score(tests, _load_notebook_code("stats.ipynb")) == 18
+    assert _score(tests, _load_notebook_code("stats_TEMPLATE.ipynb")) == 0

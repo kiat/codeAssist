@@ -16,6 +16,7 @@ import pytest
 docker = pytest.importorskip("docker")
 
 from util.autograder_images import autograder_dockerfile  # noqa: E402
+from util.sandbox import container_run_kwargs  # noqa: E402
 
 EXAMPLES = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "assignment-examples"))
 
@@ -56,6 +57,8 @@ def container_for(tmp_path_factory):
             detach=True,
             tty=True,
             command="tail -f /dev/null",
+            # The same limits as real grading: no network, nobody, Java memory for A4.
+            **container_run_kwargs("java" if example == "A4" else "python"),
         )
         containers.append(container)
         return container
@@ -135,3 +138,49 @@ def test_a4_java_missing_file_is_named(container_for, tmp_path):
     results = _grade(container_for("A4"), tmp_path, "Fraction.java", _example_file("A4", "Fraction.java"))
     assert results["score"] == 0
     assert "FractionCalculator.java" in results["tests"][0]["output"]
+
+
+def _a5_notebook(name="stats.ipynb"):
+    return _example_file("A5", name)
+
+
+def _broken_notebook():
+    import json
+
+    notebook = json.loads(_a5_notebook())
+    notebook["cells"].append({
+        "id": "boom", "cell_type": "code", "metadata": {}, "execution_count": None, "outputs": [],
+        "source": "raise ValueError('cell exploded')",
+    })
+    return json.dumps(notebook).encode()
+
+
+def test_a5_notebook_solution_scores_full(container_for, tmp_path):
+    results = _grade(container_for("A5"), tmp_path, "stats.ipynb", _a5_notebook())
+    assert results["score"] == 20, results
+
+
+def test_a5_notebook_template_only_gets_the_runs_points(container_for, tmp_path):
+    results = _grade(container_for("A5"), tmp_path, "stats.ipynb", _a5_notebook("stats_TEMPLATE.ipynb"))
+    assert results["score"] == 2, results
+    runs = results["tests"][0]
+    assert (runs["name"], runs["score"]) == ("Notebook runs top to bottom", 2)
+
+
+def test_a5_notebook_with_a_failing_cell_loses_the_runs_points(container_for, tmp_path):
+    results = _grade(container_for("A5"), tmp_path, "stats.ipynb", _broken_notebook())
+    runs = results["tests"][0]
+    assert runs["score"] == 0
+    assert "cell exploded" in runs["output"]
+
+
+def test_a5_notebook_in_a_zip_folder(container_for, tmp_path):
+    data = _zip({"hw/stats.ipynb": _a5_notebook()})
+    results = _grade(container_for("A5"), tmp_path, "submission.zip", data)
+    assert results["score"] == 20, results
+
+
+def test_a5_not_a_notebook(container_for, tmp_path):
+    results = _grade(container_for("A5"), tmp_path, "stats.ipynb", b"this is not json")
+    assert results["score"] == 0
+    assert "not a valid notebook" in results["tests"][0]["output"]

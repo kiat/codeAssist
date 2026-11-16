@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Button, Space, Tag, Tooltip } from "antd";
+import { Alert, Button, Space, Tag, Tooltip } from "antd";
 import {
   CaretRightOutlined,
   CheckCircleFilled,
@@ -13,6 +13,7 @@ import {
 import EditorTabs from "./EditorTabs";
 import FileExplorer from "./FileExplorer";
 import MonacoPane from "./MonacoPane";
+import NotebookView from "../NotebookView";
 import { baseName, languageForPath } from "./workspaceUtils";
 
 /**
@@ -165,7 +166,19 @@ export default function Workspace({
             onClose={closeTab}
           />
           <div style={styles.editor}>
-            {activeFile && (
+            {activeFile && /\.ipynb$/i.test(activeFile.path) ? (
+              <div style={styles.notebook}>
+                <Alert
+                  type="info"
+                  showIcon
+                  style={{ marginBottom: 8 }}
+                  message="Notebooks are read-only here"
+                  description="Edit the notebook in Jupyter (or VS Code, JupyterLab, Colab), then submit it with file upload."
+                />
+                <NotebookView source={activeFile.content} />
+              </div>
+            ) : (
+              activeFile && (
               <MonacoPane
                 path={activeFile.path}
                 value={content}
@@ -173,6 +186,7 @@ export default function Workspace({
                 readOnly={readOnly}
                 onCursorChange={setCursor}
               />
+              )
             )}
           </div>
         </div>
@@ -237,6 +251,7 @@ const styles = {
   body: { display: "flex", flex: 1, minHeight: 0 },
   editorColumn: { display: "flex", flexDirection: "column", flex: 1, minWidth: 0 },
   editor: { flex: 1, minHeight: 0 },
+  notebook: { height: "100%", overflow: "auto", padding: 12, backgroundColor: "#ffffff" },
   statusBar: {
     display: "flex",
     justifyContent: "space-between",

@@ -152,5 +152,6 @@ An assignment can have the code editor enabled with no autograder — students c
 - **File-upload parity check**
   - Upload a `.py` file and confirm AI feedback appears.
   - Select several files at once and confirm they are graded together (stored as `submission.zip`).
+  - Upload `A5/stats.ipynb` to an assignment using `A5.zip`, and confirm a 20/20 score, the notebook shown as cells on the result page, and AI feedback that mentions the code cells.
   - Upload a ZIP file containing source files and confirm AI feedback is generated.
   - Upload an invalid ZIP and confirm a clear extraction error is shown.
