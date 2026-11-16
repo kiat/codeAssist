@@ -1214,7 +1214,7 @@ def test_run_code_uses_required_file_name(client, mocker):
     })
 
     assert resp.status_code == 200
-    assert run.call_args.args[2] == "calculator.py"
+    assert run.call_args.args[2] == ["python", "calculator.py"]
 
 
 
@@ -1257,7 +1257,7 @@ def test_run_code_java_skips_python_and_uses_autograder_tests(client, mocker):
     assert body["score"] == 2.0
     assert body["passed"] is True
     assert len(body["tests"]) == 2
-    assert "Only Python files run directly" in body["output"]
+    assert "has no main method" in body["output"]
 
 
 def test_run_code_python_still_runs_directly(client, mocker):
@@ -1434,9 +1434,9 @@ def test_run_code_runs_the_entry_point_with_all_files(client, mocker):
     })
 
     assert resp.status_code == 200
-    image, sent_files, entry, _timeout = direct_run.call_args.args
+    image, sent_files, command, _timeout, _language = direct_run.call_args.args
     assert sent_files == files
-    assert entry == "main.py"
+    assert command == ["python", "main.py"]
     assert resp.get_json()["output"].startswith("3")
 
 
@@ -1455,7 +1455,7 @@ def test_run_code_unknown_entry_point_falls_back_to_main_file(client, mocker):
     })
 
     assert resp.status_code == 200
-    assert direct_run.call_args.args[2] == "calculator.py"
+    assert direct_run.call_args.args[2] == ["python", "calculator.py"]
 
 
 def test_run_code_sends_workspace_to_autograder(client, mocker):
@@ -1505,3 +1505,66 @@ def test_ai_chat_sends_every_file_to_the_model(client, mocker):
     code_text = context.call_args.kwargs["code_text"]
     assert "File: main.py\n```\nimport helper\n```" in code_text
     assert "File: helper.py\n```\nX = 1\n```" in code_text
+
+
+# ---------------------------------------------------------------------------
+# Assignment language: Java runs in the editor
+# ---------------------------------------------------------------------------
+
+JAVA_MAIN = "public class Main {\n    public static void main(String[] args) {\n        System.out.println(Helper.greet());\n    }\n}\n"
+JAVA_HELPER = "public class Helper {\n    static String greet() { return \"hi\"; }\n}\n"
+
+
+def _java_run(client, mocker, autograder_image=""):
+    mocker.patch("routes.code_editor._verify_student")
+    mocker.patch("routes.code_editor._check_run_code_rate_limit")
+    mocker.patch("routes.code_editor._verify_enrollment")
+    assignment = _open_editor_assignment(mocker)
+    assignment.language = "java"
+    assignment.autograder_image_name = autograder_image
+    _run_queries(mocker, assignment)
+    direct_run = mocker.patch("routes.code_editor._run_code_in_container", return_value=("hi\n", "", 0))
+    autograder = mocker.patch("routes.code_editor._run_autograder_in_container", return_value={"tests": []})
+    return direct_run, autograder
+
+
+def test_run_code_java_without_autograder_uses_jdk_image(client, mocker):
+    direct_run, _ = _java_run(client, mocker)
+    files = [{"path": "Main.java", "content": JAVA_MAIN}, {"path": "Helper.java", "content": JAVA_HELPER}]
+
+    resp = client.post("/run_code", json={
+        "student_id": "stu-1", "assignment_id": "asgn-1", "files": files, "entry_point": "Main.java",
+    })
+
+    assert resp.status_code == 200
+    image, sent_files, command, timeout, language = direct_run.call_args.args
+    assert image == "eclipse-temurin:17-jdk"
+    assert sent_files == files
+    assert command[:2] == ["sh", "-c"] and command[2].endswith("java -cp /tmp/out Main")
+    assert language == "java"
+    assert timeout == 30 + 5
+    assert resp.get_json()["output"].startswith("hi")
+
+
+def test_run_code_java_with_autograder_runs_in_its_image_with_java_limits(client, mocker):
+    direct_run, autograder = _java_run(client, mocker, autograder_image="autograder-a4")
+    files = [{"path": "Main.java", "content": JAVA_MAIN}, {"path": "Helper.java", "content": JAVA_HELPER}]
+
+    client.post("/run_code", json={"student_id": "stu-1", "assignment_id": "asgn-1", "files": files, "entry_point": "Main.java"})
+
+    assert direct_run.call_args.args[0] == "autograder-a4"
+    assert autograder.call_args.args[4] == "java"
+
+
+def test_run_code_java_class_without_main_shows_tests_only(client, mocker):
+    direct_run, _ = _java_run(client, mocker, autograder_image="autograder-a4")
+
+    resp = client.post("/run_code", json={
+        "student_id": "stu-1",
+        "assignment_id": "asgn-1",
+        "files": [{"path": "Helper.java", "content": JAVA_HELPER}],
+        "entry_point": "Helper.java",
+    })
+
+    direct_run.assert_not_called()
+    assert "Helper.java has no main method" in resp.get_json()["output"]

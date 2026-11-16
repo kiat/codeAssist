@@ -91,6 +91,9 @@ class Assignment(db.Model):
     # Files a student's editor starts with: [{"path": ..., "content": ...}].
     # Null means the required file names, empty.
     starter_files = db.Column(db.JSON, nullable=True)
+    # "python" or "java" (util/languages.py). Sets the editor's default file,
+    # how Run runs code, the container memory limit and the AI prompt wording.
+    language = db.Column(db.String, nullable=False, default="python", server_default="python")
 
     # -- Submission Method Settings --
     allow_file_upload = db.Column(db.Boolean, default=True)

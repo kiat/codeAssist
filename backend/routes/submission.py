@@ -29,6 +29,9 @@ from util.workspace import (
     validate_files,
 )
 from util.timing import StepTimer
+from util.results import results_score
+from util.autograder_images import autograder_dockerfile
+from util.languages import assignment_language, normalize_language
 from util.sandbox import (
     SANDBOX_UID,
     SANDBOX_USER,
@@ -37,8 +40,6 @@ from util.sandbox import (
     container_sandbox_is_stale,
     run_autograder_command,
 )
-from util.results import results_score
-from util.autograder_images import autograder_dockerfile
 from datetime import datetime, timezone
 from sqlalchemy import desc, func, text
 from ai_feedback.integration import async_get_ai_feedback
@@ -542,7 +543,7 @@ def _run_assignment_container(assignment, container_name):
         detach=True,
         tty=True,
         command="tail -f /dev/null",
-        **container_run_kwargs(),
+        **container_run_kwargs(assignment_language(assignment)),
     )
 
 
@@ -588,7 +589,9 @@ def get_or_create_assignment_container(assignment):
     if container is not None:
         try:
             container.reload()
-            if _container_image_is_stale(container, assignment) or container_sandbox_is_stale(container):
+            if _container_image_is_stale(container, assignment) or container_sandbox_is_stale(
+                container, assignment_language(assignment)
+            ):
                 discard_container(
                     container,
                     "Failed to stop/remove stale container %s for assignment %s",
@@ -1942,7 +1945,7 @@ def rerun_submission_autograder():
             detach=True,
             tty=True,
             command="tail -f /dev/null",
-            **container_run_kwargs(),
+            **container_run_kwargs(assignment_language(assignment)),
         )
 
         container.put_archive("/autograder/submission/", submission_tar(filename, student_code))
@@ -2149,11 +2152,14 @@ def test_autograder_submission():
 
     assignment_id = request.form.get("assignment_id")
     course_id = request.form.get("course_id")
+    # The create-assignment page has no assignment yet, so it sends the language.
+    dry_run_language = normalize_language(request.form.get("language"))
     if assignment_id:
         assignment_for_auth = db.session.query(Assignment).filter_by(id=assignment_id).first()
         if not assignment_for_auth:
             raise NotFoundError("Assignment not found")
         course_id = assignment_for_auth.course_id
+        dry_run_language = assignment_language(assignment_for_auth)
     elif not course_id:
         raise BadRequestError("Missing assignment_id or course_id")
 
@@ -2184,7 +2190,7 @@ def test_autograder_submission():
         # Start container
         container = get_docker_client().containers.run(
             image_tag, detach=True, tty=True, command="tail -f /dev/null",
-            **container_run_kwargs(),
+            **container_run_kwargs(dry_run_language),
         )
 
         # Copy submission (a .zip goes in with its extracted files)

@@ -75,9 +75,12 @@ How a workspace is stored and graded (the same rules as file upload):
 
 1. Student clicks **Run** → frontend sends `{ student_id, assignment_id, files, entry_point }` to `POST /run_code`. `entry_point` is the open tab. It defaults to the first required file.
 2. Backend validates the assignment exists, is published, and checks due dates.
-3. **With autograder configured:** copies every file into `/tmp/run/` in the autograder image and runs `python <entry_point>` from there (so imports between files work), captures stdout/stderr, and also runs `run_autograder` on the workspace for test results. Returns `{ output, stdout, stderr, passed, score, tests[] }`. A non-`.py` entry point is not run directly; only the test results are shown.
-4. **Without autograder:** runs in a default `python:3.11-slim` container, stdout/stderr only, `passed` based on exit code, `score: 0`, `tests: []`.
-5. Run does **not** create a submission or trigger AI feedback — only `/submit_code` and `/upload_submission` do that.
+3. **With autograder configured:** copies every file into `/tmp/run/` in the autograder image and runs the open file from there, as uid 65534 with no network (`util/sandbox.py`). Then it also runs `run_autograder` on the workspace for test results. Returns `{ output, stdout, stderr, passed, score, tests[] }`.
+   - **Python** (`.py`): `python <entry_point>`, so imports between files work.
+   - **Java** (`.java`): compiles every `.java` file in the workspace into `/tmp/out`, then runs the open file's class, package included. That needs a `main` method. A class without one, or any other file type, shows only the test results. `util/languages.py` has the rules.
+4. **Without autograder:** runs in a default image, `python:3.11-slim` or `eclipse-temurin:17-jdk` by the open file's language. Output is stdout/stderr only, `passed` is based on the exit code, `score: 0`, `tests: []`.
+5. Java runs get the Java memory limit and 5 extra seconds for JVM startup.
+6. Run does **not** create a submission or trigger AI feedback — only `/submit_code` and `/upload_submission` do that.
 
 ## Where File Names Come From
 
@@ -110,6 +113,7 @@ In `CreateAssignment.js`:
 | **Enable Code Editor** | Allows students to write code in-browser (`allow_file_upload` and `enable_code_editor` — at least one must stay on) |
 | **Required File Name(s)** | The exact name(s) the autograder copies from `/autograder/submission/` (`submission_files`). Pinned in the editor, renames single-file uploads, and must all be present when several files are submitted |
 | **Starter Files** | Files a student's editor starts with (`starter_files`), e.g. templates with function stubs. Uploaded as text in the settings form |
+| **Language** | `python` or `java` (`Assignment.language`). Sets the default file (a Java assignment with no starter or required files opens `Main.java`), the container memory limit (`SANDBOX_JAVA_MEM_LIMIT` for Java), and the "Programming language" line in AI prompts |
 | **Configure Autograder** | Enables Docker-based execution for Run and Submit |
 | **Enable AI Feedback** | Enables both submission feedback generation and the controlled AI prompt panel |
 

@@ -6,6 +6,7 @@ import pytest
 from api import create_app
 from util import sandbox
 from util.sandbox import (
+    LANGUAGE_LABEL,
     SANDBOX_LABEL,
     SANDBOX_USER,
     SANDBOX_VERSION,
@@ -33,7 +34,7 @@ def test_defaults_without_app_context():
     assert kwargs["cap_drop"] == ["ALL"]
     assert kwargs["security_opt"] == ["no-new-privileges"]
     assert kwargs["cap_add"] == SUPERVISOR_CAPS
-    assert kwargs["labels"] == {SANDBOX_LABEL: SANDBOX_VERSION}
+    assert kwargs["labels"] == {SANDBOX_LABEL: SANDBOX_VERSION, LANGUAGE_LABEL: "python"}
     # An init as PID 1 reaps processes the reset kills (zombies would count
     # toward pids_limit and starve later submissions).
     assert kwargs["init"] is True
@@ -66,6 +67,16 @@ def test_config_overrides(app):
 def test_capabilities_do_not_include_dangerous_ones():
     for cap in ("SYS_ADMIN", "NET_ADMIN", "NET_RAW", "SYS_PTRACE", "MKNOD"):
         assert cap not in SUPERVISOR_CAPS
+
+
+def test_java_container_is_labelled_java():
+    assert container_run_kwargs("java")["labels"][LANGUAGE_LABEL] == "java"
+
+
+def test_container_with_other_language_is_stale():
+    python_box = SimpleNamespace(labels={SANDBOX_LABEL: SANDBOX_VERSION, LANGUAGE_LABEL: "python"})
+    assert container_sandbox_is_stale(python_box, "python") is False
+    assert container_sandbox_is_stale(python_box, "java") is True
 
 
 @pytest.mark.parametrize(
@@ -114,7 +125,7 @@ def test_run_code_container_runs_as_nobody_without_capabilities(app, mocker, tmp
     )
 
     code_editor._run_code_in_container(
-        "python:3.11-slim", [{"path": "main.py", "content": "print('hi')"}], "main.py", 5
+        "python:3.11-slim", [{"path": "main.py", "content": "print('hi')"}], ["python", "main.py"], 5
     )
 
     kwargs = client.containers.run.call_args.kwargs
@@ -155,4 +166,4 @@ def test_assignment_container_is_sandboxed(app, mocker):
     assert kwargs["network_disabled"] is True
     assert kwargs["cap_drop"] == ["ALL"]
     assert kwargs["cap_add"] == SUPERVISOR_CAPS
-    assert kwargs["labels"] == {SANDBOX_LABEL: SANDBOX_VERSION}
+    assert kwargs["labels"] == {SANDBOX_LABEL: SANDBOX_VERSION, LANGUAGE_LABEL: "python"}

@@ -27,8 +27,16 @@ from util.workspace import (
     validate_files,
     workspace_tar,
 )
-from util.sandbox import SANDBOX_USER, container_run_kwargs, run_autograder_command
 from util.results import results_score
+from util.sandbox import SANDBOX_USER, container_run_kwargs, run_autograder_command
+from util.languages import (
+    DEFAULT_RUN_IMAGES,
+    EXTRA_RUN_SECONDS,
+    assignment_language,
+    language_for_file,
+    not_runnable_message,
+    run_command,
+)
 from ai_feedback.integration import (
     async_get_ai_feedback,
     build_claude_messages_payload,
@@ -439,7 +447,7 @@ def submit_code():
         detach=True,
         tty=True,
         command="tail -f /dev/null",
-        **container_run_kwargs(),
+        **container_run_kwargs(assignment_language(assignment)),
     )
 
     try:
@@ -608,7 +616,7 @@ def _save_final_draft(student_id, assignment_id, files, required_files=None):
 
 
 # Default Python image used when no autograder is configured
-_DEFAULT_PYTHON_IMAGE = "python:3.11-slim"
+_DEFAULT_PYTHON_IMAGE = DEFAULT_RUN_IMAGES["python"]
 
 AI_CHAT_SYSTEM_PROMPT = (
     "You are an AI coding assistant for a programming course. "
@@ -618,12 +626,13 @@ AI_CHAT_SYSTEM_PROMPT = (
 )
 
 
-def _run_code_in_container(image, files, entry_point, timeout):
+def _run_code_in_container(image, files, command, timeout, language="python"):
     """
     Run a student's workspace inside a Docker container and return
     (stdout_text, stderr_text, return_code). All files are copied to
-    /tmp/run/ with their folders, and `entry_point` runs from there, so
-    imports between the student's files work.
+    /tmp/run/ with their folders, and `command` (from
+    util/languages.py::run_command) runs from there, so imports between the
+    student's files work.
     """
     run_uuid = uuid.uuid4().hex[:8]
     container_name = f"run_{run_uuid}"
@@ -638,7 +647,7 @@ def _run_code_in_container(image, files, entry_point, timeout):
             command="tail -f /dev/null",
             # Nothing in this container needs root.
             user=SANDBOX_USER,
-            **container_run_kwargs(supervisor=False),
+            **container_run_kwargs(language, supervisor=False),
         )
 
         # Create the /tmp/run/ directory inside the container first
@@ -647,10 +656,7 @@ def _run_code_in_container(image, files, entry_point, timeout):
 
         # Execute the entry file and capture stdout + stderr
         exec_proc = subprocess.run(
-            [
-                "docker", "exec", "-w", "/tmp/run", container_name,
-                "python", entry_point,
-            ],
+            ["docker", "exec", "-w", "/tmp/run", "-e", "HOME=/tmp", container_name, *command],
             capture_output=True,
             timeout=timeout,
         )
@@ -670,7 +676,7 @@ def _run_code_in_container(image, files, entry_point, timeout):
                 pass
 
 
-def _run_autograder_in_container(image, files, assignment_id, timeout):
+def _run_autograder_in_container(image, files, assignment_id, timeout, language="python"):
     """
     Run the autograder Docker image on a workspace and return the parsed
     results dict, or None on failure.
@@ -687,7 +693,7 @@ def _run_autograder_in_container(image, files, assignment_id, timeout):
             detach=True,
             tty=True,
             command="tail -f /dev/null",
-            **container_run_kwargs(),
+            **container_run_kwargs(language),
         )
 
         container.put_archive("/autograder/submission/", submission_tar(file_name, code_bytes))
@@ -904,21 +910,24 @@ def run_code():
         assignment.autograder_image_name
         and assignment.autograder_image_name.strip()
     )
-    timeout = assignment.autograder_timeout or 30
+    language = assignment_language(assignment)
+    entry_language = language_for_file(entry_point) or language
+    timeout = (assignment.autograder_timeout or 30) + EXTRA_RUN_SECONDS.get(entry_language, 0)
 
     # ------------------------------------------------------------------
-    # 1. Always run the student's code and capture stdout / stderr
+    # 1. Run the open file (Python, or Java with a main method) and
+    #    capture stdout / stderr
     # ------------------------------------------------------------------
     run_image = (
         assignment.autograder_image_name if has_autograder
-        else _DEFAULT_PYTHON_IMAGE
+        else DEFAULT_RUN_IMAGES[entry_language]
     )
-    # Only Python files can be run directly; other languages (e.g. Java)
-    # get just the autograder's test results below.
-    if entry_point.lower().endswith(".py"):
+    entry_source = next((f["content"] for f in files if f["path"] == entry_point), "")
+    command = run_command(entry_point, entry_source)
+    if command is not None:
         try:
             stdout_text, stderr_text, return_code = _run_code_in_container(
-                run_image, files, entry_point, timeout,
+                run_image, files, command, timeout, entry_language,
             )
         except Exception as e:
             # Log details server-side but return sanitized error to client
@@ -941,10 +950,7 @@ def run_code():
         output_parts.append("--- stderr ---\n" + stderr_text)
     program_output = "\n".join(output_parts).strip()
     if return_code is None:
-        program_output = (
-            "(Only Python files run directly. Showing autograder test results.)" if has_autograder
-            else "(Only Python files can be run without an autograder.)"
-        )
+        program_output = not_runnable_message(entry_point, entry_source, has_autograder)
     elif not program_output:
         program_output = "(no output)"
 
@@ -958,7 +964,7 @@ def run_code():
     if has_autograder:
         try:
             result_data = _run_autograder_in_container(
-                assignment.autograder_image_name, files, assignment_id, timeout,
+                assignment.autograder_image_name, files, assignment_id, timeout, language,
             )
         except Exception as e:
             print(f"RUN_CODE autograder error: {e}", flush=True)

@@ -13,6 +13,7 @@ SANDBOX_USER = f"{SANDBOX_UID}:{SANDBOX_UID}"
 # created with older limits get recreated (see routes/submission.py).
 SANDBOX_VERSION = "2"
 SANDBOX_LABEL = "codeassist.sandbox"
+LANGUAGE_LABEL = "codeassist.language"
 
 DEFAULT_MEM_LIMIT = "512m"
 DEFAULT_JAVA_MEM_LIMIT = "1g"
@@ -55,7 +56,7 @@ def container_run_kwargs(language="python", supervisor=True):
         "pids_limit": int(_config("SANDBOX_PIDS_LIMIT", DEFAULT_PIDS_LIMIT)),
         "cap_drop": ["ALL"],
         "security_opt": ["no-new-privileges"],
-        "labels": {SANDBOX_LABEL: SANDBOX_VERSION},
+        "labels": {SANDBOX_LABEL: SANDBOX_VERSION, LANGUAGE_LABEL: language},
         # Docker's init (tini) as PID 1 reaps orphaned processes. Without it,
         # PID 1 is `tail -f /dev/null`, which never reaps, so processes killed
         # by the reset between submissions stay as zombies, still count
@@ -67,8 +68,8 @@ def container_run_kwargs(language="python", supervisor=True):
     return kwargs
 
 
-def container_sandbox_is_stale(container):
-    """True when `container` was created before the current sandbox limits."""
+def container_sandbox_is_stale(container, language="python"):
+    """True when `container` was created with other limits than `language` gets now."""
     try:
         labels = container.labels
     except Exception:
@@ -77,7 +78,10 @@ def container_sandbox_is_stale(container):
         labels = {}
     if not isinstance(labels, dict):
         return False
-    return labels.get(SANDBOX_LABEL) != SANDBOX_VERSION
+    if labels.get(SANDBOX_LABEL) != SANDBOX_VERSION:
+        return True
+    # Containers from before the language label ran Python limits.
+    return labels.get(LANGUAGE_LABEL, "python") != language
 
 
 # Runs the autograder as nobody inside a container whose `docker exec` runs as

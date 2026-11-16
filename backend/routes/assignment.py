@@ -18,6 +18,7 @@ from util.errors import NotFoundError, BadRequestError, InternalProcessingError,
 from util.auth import require_authenticated, require_course_role, get_user_global_role
 from util.submission_files import normalize_submission_files
 from util.workspace import normalize_starter_files
+from util.languages import normalize_language
 from ai_feedback.settings import (
     serialize_assignment_ai_settings,
     enforce_assignment_vertex_access,
@@ -92,6 +93,8 @@ def update_assignment():
         assignment_data["submission_files"] = normalize_submission_files(assignment_data["submission_files"])
     if "starter_files" in assignment_data:
         assignment_data["starter_files"] = normalize_starter_files(assignment_data["starter_files"])
+    if "language" in assignment_data:
+        assignment_data["language"] = normalize_language(assignment_data["language"])
 
     # Validate that at least one submission method is enabled
     allow_upload = data.get("allow_file_upload")
@@ -192,6 +195,7 @@ def create_assignment():
         assignment_data, ai_settings_data = split_ai_settings_payload(assignment_data)
         assignment_data["submission_files"] = normalize_submission_files(assignment_data.get("submission_files"))
         assignment_data["starter_files"] = normalize_starter_files(assignment_data.get("starter_files"))
+        assignment_data["language"] = normalize_language(assignment_data.get("language"))
 
         valid_assignment_data = {k: v for k, v in assignment_data.items() if v is not None or isinstance(v, bool)}
 

@@ -117,6 +117,8 @@ def test_editor_run_imports_between_files(app):
     from routes import code_editor
 
     files = CORRECT + [{"path": "run_me.py", "content": "import main\nprint(main.add_twice(1, 1))\n"}]
-    stdout, stderr, rc = code_editor._run_code_in_container("python:3.11-slim", files, "run_me.py", 30)
+    stdout, stderr, rc = code_editor._run_code_in_container(
+        "python:3.11-slim", files, ["python", "run_me.py"], 30
+    )
     assert rc == 0, stderr
     assert stdout.strip() == "4"

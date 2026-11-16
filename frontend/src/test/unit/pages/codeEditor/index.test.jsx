@@ -232,3 +232,15 @@ test("restoring a version brings back all of its files", async () => {
     { path: "util.py", content: "u" },
   ]);
 });
+
+test("a Java assignment with no starter or required files opens Main.java with a main method", async () => {
+  getAssignment.mockResolvedValue(assignment({ language: "java" }));
+  getLatestDraft.mockResolvedValue({ data: null });
+
+  renderPage();
+
+  await waitFor(() => expect(shownFiles()).toHaveLength(1));
+  const [file] = shownFiles();
+  expect(file.path).toBe("Main.java");
+  expect(file.content).toContain("public static void main(String[] args)");
+});

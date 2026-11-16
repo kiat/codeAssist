@@ -38,7 +38,7 @@ def _run_snippet(code, timeout=20):
     from routes import code_editor
 
     return code_editor._run_code_in_container(
-        "python:3.11-slim", [{"path": "main.py", "content": code}], "main.py", timeout
+        "python:3.11-slim", [{"path": "main.py", "content": code}], ["python", "main.py"], timeout
     )
 
 

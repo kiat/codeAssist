@@ -106,6 +106,7 @@ export default () => {
         enable_code_editor,
         submission_files,
         starter_files,
+        language,
         ai_feedback_enabled,
         use_course_ai_default,
         ai_feedback_provider,
@@ -141,6 +142,7 @@ export default () => {
         enable_code_editor: !!enable_code_editor,
         submission_files: submission_files || [],
         starter_files: starter_files || [],
+        language: language || "python",
         enableAiFeedback: !!ai_feedback_enabled,
         use_course_ai_default: use_course_ai_default !== false,
         ai_feedback_provider: ai_feedback_provider || "openai",
@@ -282,6 +284,7 @@ export default () => {
       enable_code_editor: !!values.enable_code_editor,
       submission_files: values.submission_files || [],
       starter_files: values.starter_files || [],
+      language: values.language || "python",
       enable_group: values.groupSubmission,
       group_size: values.limitGroupSize,
       leaderboard: values.leaderBoard,
@@ -385,6 +388,20 @@ export default () => {
             tooltip="Allow students to write and submit code directly in the browser"
           >
             <Switch />
+          </Form.Item>
+
+          <Form.Item
+            label="Language"
+            name="language"
+            tooltip="Sets the editor's default file, how Run runs code, and the container limits. Java runs files that have a main method."
+          >
+            <Select
+              aria-label="Programming language"
+              options={[
+                { value: "python", label: "Python" },
+                { value: "java", label: "Java" },
+              ]}
+            />
           </Form.Item>
 
           <Form.Item

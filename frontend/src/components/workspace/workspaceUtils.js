@@ -104,14 +104,17 @@ export function filesFromDraft(draft, required = []) {
   return null;
 }
 
-/** Files a student starts with before their first draft. */
-export function starterFiles(assignment, defaultName) {
+/**
+ * Files a student starts with before their first draft. `defaultFile` is a
+ * file name, or { path, content } for a default with a template.
+ */
+export function starterFiles(assignment, defaultFile) {
   if (Array.isArray(assignment?.starter_files) && assignment.starter_files.length) {
     return assignment.starter_files.map((f) => ({ path: f.path, content: f.content ?? "" }));
   }
   const required = assignment?.submission_files || [];
   if (required.length) return required.map((path) => ({ path, content: "" }));
-  return [{ path: defaultName, content: "" }];
+  return [typeof defaultFile === "string" ? { path: defaultFile, content: "" } : { ...defaultFile }];
 }
 
 /** Same files with the same contents, ignoring order. */

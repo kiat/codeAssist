@@ -12,7 +12,7 @@ A Java example assignment in the Gradescope autograder format. Students write tw
 
 ## Using it in CodeAssist
 
-1. Create an assignment with file upload enabled. Set **Required File Name(s)** to `Fraction.java, FractionCalculator.java`.
+1. Create an assignment with file upload enabled, **Language** set to Java, and **Required File Name(s)** set to `Fraction.java, FractionCalculator.java`.
 2. Upload `A4.zip` as the autograder. The first build installs a JDK and takes about a minute.
 3. Students upload both `.java` files at once, or one `.zip` containing them. A folder inside the zip and macOS `__MACOSX` entries are fine.
 

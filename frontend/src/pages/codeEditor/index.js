@@ -27,6 +27,20 @@ import moment from "moment";
  *
  * Route: /codeEditor/:assignmentId
  */
+const JAVA_MAIN_TEMPLATE = `public class Main {
+    public static void main(String[] args) {
+        System.out.println("Hello, world!");
+    }
+}
+`;
+
+/** The one file a student starts with when the instructor set no starter or required files. */
+function defaultFileFor(assignment) {
+  if (assignment?.language === "java") return { path: "Main.java", content: JAVA_MAIN_TEMPLATE };
+  const nameLower = assignment?.name?.toLowerCase().replace(/\s+/g, "_");
+  return { path: nameLower ? `${nameLower}.py` : "solution.py", content: "" };
+}
+
 export default function CodeEditorPage() {
   const { assignmentId } = useParams();
   const navigate = useNavigate();
@@ -106,8 +120,7 @@ export default function CodeEditorPage() {
           setAssignmentName(assignRes.data.name);
           required = assignRes.data.submission_files || [];
           setRequiredFiles(required);
-          const nameLower = assignRes.data.name?.toLowerCase().replace(/\s+/g, "_");
-          initialFiles = starterFiles(assignRes.data, nameLower ? `${nameLower}.py` : "solution.py");
+          initialFiles = starterFiles(assignRes.data, defaultFileFor(assignRes.data));
 
           if (assignRes.data.due_date) {
             setDueDate(moment(assignRes.data.due_date).valueOf());
