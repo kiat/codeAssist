@@ -1,40 +1,34 @@
-import { Alert, Button, message, Form, Modal, Upload, Space, Typography } from "antd";
-import { InboxOutlined, CodeOutlined } from '@ant-design/icons';
+import { Alert, Button, message, Form, Modal, Space, Typography } from "antd";
+import { CodeOutlined } from '@ant-design/icons';
 import { useState, useContext } from "react";
 import { GlobalContext } from "../../App";
 import { useNavigate } from "react-router-dom";
 import { uploadSubmission } from "../../services/submission";
 import LoadingOverlay from "../../components/LoadingOverlay";
+import SubmissionFilePicker, {
+  appendSubmissionFiles,
+  missingRequiredFiles,
+} from "../../components/SubmissionFilePicker";
 
-export default function AssignmentModal({ open, onCancel, assignmentID, assignmentTitle, allowFileUpload = true, enableCodeEditor, requiredFileName }) {
-  const [file, setFile] = useState(null);
-  const [fileList, setFileList] = useState([]);
+export default function AssignmentModal({ open, onCancel, assignmentID, assignmentTitle, allowFileUpload = true, enableCodeEditor, requiredFileName, requiredFiles }) {
+  const [files, setFiles] = useState([]);
+  const required = requiredFiles?.length ? requiredFiles : requiredFileName ? [requiredFileName] : [];
   const { userInfo } = useContext(GlobalContext);
   const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
 
-  const handleFileChange = (info) => {
-    const nextFileList = Array.isArray(info.fileList) ? info.fileList.slice(-1) : [];
-    setFileList(nextFileList);
-
-    if (info.file.status === 'done') {
-      setFile(info.file.originFileObj || info.file);
-      message.success(`${info.file.name} file uploaded successfully.`);
-    } else if (info.file.status === 'error') {
-      message.error(`${info.file.name} file upload failed.`);
-    } else if (info.file.status === 'removed') {
-      setFile(null);
-    }
-  };
-
   const handleSubmit = async () => {
-    if (!file) {
+    if (!files.length) {
       message.error("No file uploaded");
       return;
     }
+    const missing = missingRequiredFiles(files, required);
+    if (missing.length) {
+      message.error(`Missing required file(s): ${missing.join(", ")}`);
+      return;
+    }
 
-    const formData = new FormData();
-    formData.append('file', file);
+    const formData = appendSubmissionFiles(new FormData(), files);
     formData.append('assignment', assignmentTitle);
     formData.append('student_id', userInfo.id);
     formData.append('assignment_id', assignmentID);
@@ -109,28 +103,15 @@ export default function AssignmentModal({ open, onCancel, assignmentID, assignme
               {allowFileUpload && (
                 <Form layout="vertical" style={{ marginBottom: 0 }}>
                   <Form.Item name="upload" style={{ marginBottom: 8 }}>
-                    <Upload.Dragger
-                      name="file"
-                      multiple={false}
-                      accept={requiredFileName ? requiredFileName.slice(requiredFileName.lastIndexOf(".")) : undefined}
-                      onChange={handleFileChange}
-                      beforeUpload={file => {
-                        setFile(file);
-                        return false;
-                      }}
-                      onDrop={e => console.log('Dropped files', e.dataTransfer.files)}
-                    >
-                      <p className="ant-upload-drag-icon">
-                        <InboxOutlined />
-                      </p>
-                      <p className="ant-upload-text">{enableCodeEditor ? "Upload a file instead" : "Click or drag file to upload"}</p>
-                      {requiredFileName && (
-                        <p className="ant-upload-hint">Your file will be submitted as {requiredFileName}</p>
-                      )}
-                    </Upload.Dragger>
+                    <SubmissionFilePicker
+                      files={files}
+                      onChange={setFiles}
+                      requiredFiles={required}
+                      text={enableCodeEditor ? "Upload files instead" : "Click or drag files to upload"}
+                    />
                   </Form.Item>
                   <Form.Item style={{ marginBottom: 0 }}>
-                    <Button style={{ width: "100%" }} type="primary" onClick={handleSubmit} disabled={!file}>
+                    <Button style={{ width: "100%" }} type="primary" onClick={handleSubmit} disabled={!files.length}>
                       Submit
                     </Button>
                   </Form.Item>

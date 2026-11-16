@@ -28,6 +28,7 @@ import {
   message,
 } from "antd";
 import { useEffect, useState, useCallback } from "react";
+import StarterFilesInput from "../../../components/StarterFilesInput";
 import { useParams } from "react-router-dom";
 import moment from "moment";
 
@@ -215,6 +216,7 @@ export default ({
         allow_file_upload: values.allow_file_upload !== false,
         enable_code_editor: !!values.enable_code_editor,
         submission_files: values.submission_files || [],
+        starter_files: values.starter_files || [],
         ai_feedback_enabled: !!values.ai_feedback_enabled,
         use_course_ai_default: values.use_course_ai_default !== false,
         ai_feedback_provider:
@@ -593,6 +595,14 @@ export default ({
                         placeholder="e.g. calculator.py"
                         aria-label="Required file names"
                       />
+                    </Form.Item>
+
+                    <Form.Item
+                      label="Starter Files"
+                      name="starter_files"
+                      tooltip="Files every student's code editor starts with, e.g. a template with function stubs. Students who already have a draft keep their own files."
+                    >
+                      <StarterFilesInput />
                     </Form.Item>
 
                     <Form.Item

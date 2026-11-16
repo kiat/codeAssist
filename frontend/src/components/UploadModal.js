@@ -1,10 +1,10 @@
-import { Button, Form, message, Modal, Upload } from "antd";
-import { InboxOutlined } from '@ant-design/icons';
+import { Button, Form, message, Modal } from "antd";
 import { useState, useContext, useEffect } from "react";
 import { GlobalContext } from "../App";
 import { useNavigate } from "react-router-dom";
 import LoadingOverlay from './LoadingOverlay'; // Import the LoadingOverlay component
 import { uploadSubmission } from "../services/submission";
+import SubmissionFilePicker, { appendSubmissionFiles, missingRequiredFiles } from "./SubmissionFilePicker";
 
 // changes made for resubmit functionality
 /**
@@ -22,21 +22,21 @@ export default function UploadModal({
   assignmentID,
   assignmentTitle,
   requiredFileName,
+  requiredFiles,
   extra
 }) {
-  const [file, setFile] = useState(null);
+  const [files, setFiles] = useState([]);
+  const required = requiredFiles?.length ? requiredFiles : requiredFileName ? [requiredFileName] : [];
   const { userInfo } = useContext(GlobalContext);
   const navigate = useNavigate();
   const [loading, setLoading] = useState(false); // State for loading overlay
   const [confirmModalVisible, setConfirmModalVisible] = useState(false);
   const [activeSubmission, setActiveSubmission] = useState();
   const [hasRequest, setHasRequest] = useState(false);
-  const [fileList, setFileList] = useState([]);
 
   useEffect(() => {
     if (!open) {
-      setFileList([]);
-      setFile(null);
+      setFiles([]);
       return;
     }
 
@@ -89,24 +89,14 @@ export default function UploadModal({
   }
 
 
-  const handleFileChange = (info) => {
-    const nextFileList = Array.isArray(info.fileList) ? info.fileList.slice(-1) : [];
-    setFileList(nextFileList);
-
-    if (info.file.status === 'done') {
-      setFile(info.file.originFileObj || info.file);
-      message.success(`${info.file.name} file uploaded successfully.`);
-    } else if (info.file.status === 'error') {
-      message.error(`${info.file.name} file upload failed.`);
-    } else if (info.file.status === 'removed') {
-      setFile(null);
-    }
-  };
-
-
   const handleSubmit = async () => {
-    if (!file) {
+    if (!files.length) {
       message.error("No file uploaded");
+      return;
+    }
+    const missing = missingRequiredFiles(files, required);
+    if (missing.length) {
+      message.error(`Missing required file(s): ${missing.join(", ")}`);
       return;
     }
 
@@ -157,8 +147,7 @@ export default function UploadModal({
   const finallySubmit = async () => {
     try {
 
-      const formData = new FormData();
-      formData.append('file', file);
+      const formData = appendSubmissionFiles(new FormData(), files);
       formData.append('assignment', assignmentTitle);
       formData.append('student_id', userInfo.id);
       formData.append('assignment_id', assignmentID);
@@ -166,8 +155,7 @@ export default function UploadModal({
       setLoading(true); // Show loading overlay
       const response = await uploadSubmission(formData)
       const responseData = response.data;
-      setFileList([]);
-      setFile(null);
+      setFiles([]);
 
       // Proceed to results page after successful upload
       navigateToResults(responseData.submissionID);
@@ -192,32 +180,8 @@ export default function UploadModal({
     <LoadingOverlay loading={loading} /> 
     <Modal title="Submit Assignment" open={open} onCancel={onCancel} footer={null}>
       <Form layout="vertical">
-        <Form.Item
-          name="upload"
-          valuePropName="fileList"
-          getValueFromEvent={(info) => Array.isArray(info.fileList) ? info.fileList : []}
-        >
-          <Upload.Dragger
-            name="file"
-            multiple={false}
-            accept={requiredFileName ? requiredFileName.slice(requiredFileName.lastIndexOf(".")) : undefined}
-            fileList={fileList}
-            onChange={handleFileChange}
-            beforeUpload={file => {
-              setFile(file);
-              setFileList([{ uid: file.uid || `${Date.now()}`, name: file.name, status: 'done', originFileObj: file }]);
-              return false; // Prevent default upload
-            }}
-            onDrop={e => console.log('Dropped files', e.dataTransfer.files)}
-          >
-            <p className="ant-upload-drag-icon">
-              <InboxOutlined />
-            </p>
-            <p className="ant-upload-text">Click or drag file to this area to upload</p>
-            {requiredFileName && (
-              <p className="ant-upload-hint">Your file will be submitted as {requiredFileName}</p>
-            )}
-          </Upload.Dragger>
+        <Form.Item>
+          <SubmissionFilePicker files={files} onChange={setFiles} requiredFiles={required} />
         </Form.Item>
         <Form.Item>
           <Button style={{ width: "100%" }} type="primary" onClick={handleSubmit}>

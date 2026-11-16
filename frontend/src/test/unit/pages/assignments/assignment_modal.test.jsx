@@ -127,4 +127,51 @@ describe('AssignmentModal', () => {
       expect(mockNavigate).toHaveBeenCalledWith('/assignmentResult/123')
     );
   });
+
+  test('sends several files as "files"', async () => {
+    axios.mockResolvedValueOnce({ data: { submissionID: 7 } });
+    render(
+      <GlobalContext.Provider value={{ userInfo: { id: 42 } }}>
+        <AssignmentModal
+          open={true}
+          onCancel={jest.fn()}
+          assignmentID="A4"
+          assignmentTitle="Fractions"
+          requiredFiles={['Fraction.java', 'FractionCalculator.java']}
+        />
+      </GlobalContext.Provider>
+    );
+
+    const a = new File(['class Fraction {}'], 'Fraction.java');
+    const b = new File(['class FractionCalculator {}'], 'FractionCalculator.java');
+    await userEvent.upload(screen.getByTestId('file-input'), a);
+    await userEvent.upload(screen.getByTestId('file-input'), b);
+    await userEvent.click(screen.getByRole('button', { name: /submit/i }));
+
+    await waitFor(() => expect(axios).toHaveBeenCalledTimes(1));
+    const fd = axios.mock.calls[0][0].data;
+    expect(fd.get('file')).toBeNull();
+    expect(fd.getAll('files')).toEqual([a, b]);
+  });
+
+  test('does not upload when a required file is missing from several', async () => {
+    render(
+      <GlobalContext.Provider value={{ userInfo: { id: 42 } }}>
+        <AssignmentModal
+          open={true}
+          onCancel={jest.fn()}
+          assignmentID="A4"
+          assignmentTitle="Fractions"
+          requiredFiles={['Fraction.java', 'FractionCalculator.java']}
+        />
+      </GlobalContext.Provider>
+    );
+
+    await userEvent.upload(screen.getByTestId('file-input'), new File(['x'], 'Fraction.java'));
+    await userEvent.upload(screen.getByTestId('file-input'), new File(['y'], 'Other.java'));
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Still missing: FractionCalculator.java');
+    await userEvent.click(screen.getByRole('button', { name: /submit/i }));
+    expect(axios).not.toHaveBeenCalled();
+  });
 });

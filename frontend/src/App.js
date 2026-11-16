@@ -1,10 +1,10 @@
-import { Layout, message, Modal } from "antd";
+import { Layout, message, Modal, Spin } from "antd";
 import axios from "axios";
 import { BrowserRouter, Route, Routes, useNavigate, useLocation } from "react-router-dom";
 import "./setupMocks";
 import Home from "./pages/home";
 import Dashboard from "./pages/dashboard";
-import { createContext, useCallback, useEffect, useState } from "react";
+import { createContext, lazy, Suspense, useCallback, useEffect, useState } from "react";
 import Assignments from "./pages/assignments";
 import AssignmentResult from "./pages/result";
 import RootSider from "./components/layout/sider";
@@ -24,7 +24,6 @@ import AssignmentSettings from "./pages/assignmentSettings";
 import EditAccount from "./pages/editAccount";
 import HelpPage from "./pages/help";
 import RegradeRequests from './components/RegradeRequests';
-import CodeEditorPage from "./pages/codeEditor";
 import AdminDashboard from "./pages/admin/dashboard";
 import AdminSidebar from "./components/layout/AdminSidebar";
 import { leaveCourse } from "./services/course";
@@ -36,6 +35,9 @@ import AdminInstructorManage from "./pages/admin/instructors/manage"; // <-- Add
 import AdminStudentManage from "./pages/admin/students/manage";
 import AdminStudentAdd from "./pages/admin/students/add";
 import AdminCourseAdd from "./pages/admin/courses/add"; // <-- Add this line
+
+// The editor page pulls in Monaco (a few MB), so it loads only when opened.
+const CodeEditorPage = lazy(() => import("./pages/codeEditor"));
 
 
 const { Content } = Layout;
@@ -225,7 +227,8 @@ function App() {
               <Route
                 path='/assignment/assignmentSettings/:assignmentId'
                 element={<AssignmentSettings />}
-              />              <Route path='/codeEditor/:assignmentId' element={<CodeEditorPage />} />
+              />
+              <Route path='/codeEditor/:assignmentId' element={<Suspense fallback={<Spin style={{ margin: 40 }} />}><CodeEditorPage /></Suspense>} />
               <Route path='/editAccount/:userId'
                 element={<EditAccount />} 
               />

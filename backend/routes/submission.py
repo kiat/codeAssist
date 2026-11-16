@@ -21,6 +21,13 @@ from util.errors import BadRequestError, InternalProcessingError, ConflictError,
 from util.auth import get_user_course_role, require_authenticated, require_course_role
 from util.csv_utils import csv_safe_cell
 from util.submission_files import required_submission_files
+from util.workspace import (
+    require_files_present,
+    source_files,
+    stored_submission,
+    submission_tar,
+    validate_files,
+)
 from util.timing import StepTimer
 from util.sandbox import (
     SANDBOX_UID,
@@ -415,14 +422,16 @@ cat /autograder/results/results.json || exit {GRADE_EXIT_NO_RESULTS}
 
 
 def run_grading(container, file_path, filename, autograder_timeout):
-    '''Reset, copy in, run autograder and read results in one docker exec.'''
-    tar_stream = io.BytesIO()
-    with tarfile.open(fileobj=tar_stream, mode="w") as tar:
-        tar.add(file_path, arcname=filename)
+    '''Reset, copy in, run autograder and read results in one docker exec.
+
+    A .zip goes in together with its extracted files (util/workspace.py).
+    '''
+    with open(file_path, "rb") as f:
+        tar_bytes = submission_tar(filename, f.read())
     try:
         return subprocess.run(
             ["docker", "exec", "-i", container.name, "sh", "-c", _GRADE_SCRIPT, "grade", str(autograder_timeout)],
-            input=tar_stream.getvalue(),
+            input=tar_bytes,
             capture_output=True,
             timeout=autograder_timeout + GRADE_OVERHEAD_TIMEOUT,
         )
@@ -693,6 +702,41 @@ def stage_submission(submissions_dir, file, filename):
     file.save(file_path)
     return file_path
 
+
+def stage_upload(submissions_dir, uploads, assignment):
+    '''Save an upload of one or more files for grading. Returns (filename, file_path).
+
+    One file keeps today's rules: with exactly one required name it is saved
+    under that name (the extension must match). Several files must include
+    every required file, and are stored and graded as one zip, see
+    util/workspace.py.
+    '''
+    required_files = required_submission_files(assignment)
+    if len(uploads) > 1:
+        # Only the base name: browsers may send a folder path for a folder upload.
+        files = validate_files([
+            {"path": os.path.basename(upload.filename.replace("\\", "/")), "content": upload.read()}
+            for upload in uploads
+        ])
+        require_files_present(files, required_files)
+        filename, data = stored_submission(files)
+        os.makedirs(submissions_dir, exist_ok=True)
+        file_path = os.path.join(submissions_dir, filename)
+        with open(file_path, "wb") as f:
+            f.write(data)
+        return filename, file_path
+
+    file = uploads[0]
+    filename = secure_filename(file.filename)
+    # With one required file name, save the upload under it so the autograder
+    # finds it. Several required names means a zip; that is left as uploaded.
+    if len(required_files) == 1:
+        required_name = required_files[0]
+        if os.path.splitext(filename)[1].lower() != os.path.splitext(required_name)[1].lower():
+            raise BadRequestError(f"This assignment requires a file named {required_name}")
+        filename = required_name
+    return filename, stage_submission(submissions_dir, file, filename)
+
 def archive_dir(assignment_id, submission_id):
     current_dir = os.path.dirname(os.path.abspath(__file__))
     return os.path.join(current_dir, 'upload_autograder', 'archive', str(assignment_id), str(submission_id))
@@ -904,12 +948,13 @@ def get_submissions():
 @submission.route('/upload_submission', methods=["POST"])
 def upload_submission():
     timer = StepTimer()
-    if "file" not in request.files:
+    # One file as "file", or several as repeated "files" parts.
+    uploads = request.files.getlist("files") or request.files.getlist("file")
+    if not uploads:
         raise BadRequestError("No file part")
-    file = request.files["file"]
     assignment_id = request.form.get("assignment_id")
     student_id = request.form.get("student_id")
-    if not assignment_id or not student_id or not file.filename:
+    if not assignment_id or not student_id or not all(upload.filename for upload in uploads):
         raise BadRequestError("Missing required fields")
 
     # Note: We intentionally do NOT pass assignment_id here.
@@ -958,19 +1003,10 @@ def upload_submission():
 
 
     timer.lap("validate")
-    filename = secure_filename(file.filename)
-    # With one required file name, save the upload under it so the autograder
-    # finds it. Several required names means a zip; that is left as uploaded.
-    required_files = required_submission_files(assignment)
-    if len(required_files) == 1:
-        required_name = required_files[0]
-        if os.path.splitext(filename)[1].lower() != os.path.splitext(required_name)[1].lower():
-            raise BadRequestError(f"This assignment requires a file named {required_name}")
-        filename = required_name
     submission_id = uuid.uuid4()
     submissions_dir = staging_dir(assignment_id, submission_id)
 
-    file_path = stage_submission(submissions_dir, file, filename)
+    filename, file_path = stage_upload(submissions_dir, uploads, assignment)
     timer.lap("stage")
     handed_to_worker = False
     try:
@@ -1819,6 +1855,11 @@ def get_submission_details():
         raise NotFoundError("Assignment not found")
 
     submission = SubmissionSchema().dump(submission_to_get)
+    # Each submitted file as text, for the result page's file tabs. Not a
+    # grade field, so it is not redacted while grades are held.
+    submission["source_files"] = source_files(
+        submission_to_get.file_name, submission_to_get.student_code_file
+    )
     submission = _apply_grade_visibility(submission, assignment, session.get("user_id"))
     return jsonify(submission), 200
 
@@ -1904,11 +1945,7 @@ def rerun_submission_autograder():
             **container_run_kwargs(),
         )
 
-        tar_stream = io.BytesIO()
-        with tarfile.open(fileobj=tar_stream, mode="w") as tar:
-            tar.add(file_path, arcname=filename)
-        tar_stream.seek(0)
-        container.put_archive("/autograder/submission/", tar_stream)
+        container.put_archive("/autograder/submission/", submission_tar(filename, student_code))
 
         exec_proc = subprocess.run(
             run_autograder_command(temp_container_name),
@@ -2150,12 +2187,12 @@ def test_autograder_submission():
             **container_run_kwargs(),
         )
 
-        # Copy submission
-        tar_stream = io.BytesIO()
-        with tarfile.open(fileobj=tar_stream, mode="w") as tar:
-            tar.add(submission_path, arcname=os.path.basename(submission_path))
-        tar_stream.seek(0)
-        container.put_archive("/autograder/submission/", tar_stream)
+        # Copy submission (a .zip goes in with its extracted files)
+        with open(submission_path, "rb") as f:
+            container.put_archive(
+                "/autograder/submission/",
+                submission_tar(os.path.basename(submission_path), f.read()),
+            )
 
         # Run grading
         exec_proc = container.exec_run(["sh", "-c", RUN_AUTOGRADER_AS_NOBODY])

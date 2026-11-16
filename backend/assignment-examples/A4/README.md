@@ -14,9 +14,9 @@ A Java example assignment in the Gradescope autograder format. Students write tw
 
 1. Create an assignment with file upload enabled. Set **Required File Name(s)** to `Fraction.java, FractionCalculator.java`.
 2. Upload `A4.zip` as the autograder. The first build installs a JDK and takes about a minute.
-3. Students upload a `.zip` containing both files. A folder inside the zip and macOS `__MACOSX` entries are fine.
+3. Students upload both `.java` files at once, or one `.zip` containing them. A folder inside the zip and macOS `__MACOSX` entries are fine.
 
-The code editor submits one file at a time, so for now students should use file upload for this assignment. The run reports the missing second file by name.
+Students can also use the code editor: enable it, and both files open pinned. Optionally upload `Fraction_TEMPLATE.java` and `FractionCalculator_TEMPLATE.java` as **Starter Files**, renamed to `Fraction.java` and `FractionCalculator.java` first. A submission missing a required file is rejected with the missing name.
 
 ## How grading works
 

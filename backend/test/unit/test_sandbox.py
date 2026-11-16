@@ -113,7 +113,9 @@ def test_run_code_container_runs_as_nobody_without_capabilities(app, mocker, tmp
         return_value=subprocess.CompletedProcess([], 0, b"hi\n", b""),
     )
 
-    code_editor._run_code_in_container("python:3.11-slim", "print('hi')", "main.py", 5)
+    code_editor._run_code_in_container(
+        "python:3.11-slim", [{"path": "main.py", "content": "print('hi')"}], "main.py", 5
+    )
 
     kwargs = client.containers.run.call_args.kwargs
     assert kwargs["user"] == SANDBOX_USER
@@ -132,7 +134,7 @@ def test_editor_autograder_run_is_sandboxed(app, mocker):
         return_value=subprocess.CompletedProcess([], 0, b"", b""),
     )
 
-    code_editor._run_autograder_in_container("img", "x = 1", "main.py", "assignment-1", 5)
+    code_editor._run_autograder_in_container("img", [{"path": "main.py", "content": "x = 1"}], "assignment-1", 5)
 
     kwargs = client.containers.run.call_args.kwargs
     assert kwargs["network_disabled"] is True

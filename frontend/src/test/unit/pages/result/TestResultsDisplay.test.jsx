@@ -102,4 +102,31 @@ describe("TestResultsDisplay AI feedback", () => {
     ).toBeInTheDocument();
     expect(screen.queryByText("Autograder Results")).toBeNull();
   });
+
+  it("shows each file of a multi-file submission in its own panel", async () => {
+    const user = userEvent.setup();
+    const data = {
+      score: 20,
+      results: { tests: [] },
+      student_code_file: "File: Fraction.java\n```\nclass Fraction {}\n```",
+      file_name: "submission.zip",
+      source_files: [
+        { path: "Fraction.java", content: "class Fraction {}" },
+        { path: "FractionCalculator.java", content: "class FractionCalculator {}" },
+        { path: "data.bin", content: null },
+      ],
+    };
+
+    render(
+      <GlobalContext.Provider value={{ userInfo: { id: "user-1" }, courseInfo: {} }}>
+        <TestResultsDisplay viewMode="Code" score={20} totalPoints={20} data={data} />
+      </GlobalContext.Provider>
+    );
+
+    expect(await screen.findByText("All 3 files (with AI annotations)")).toBeInTheDocument();
+    await user.click(screen.getByText("FractionCalculator.java"));
+    expect(await screen.findByTestId("source-FractionCalculator.java")).toHaveTextContent("class FractionCalculator {}");
+    await user.click(screen.getByText("data.bin"));
+    expect(await screen.findByText("This file is not text, so it cannot be shown here.")).toBeInTheDocument();
+  });
 });

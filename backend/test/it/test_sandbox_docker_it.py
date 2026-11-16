@@ -37,7 +37,9 @@ def app():
 def _run_snippet(code, timeout=20):
     from routes import code_editor
 
-    return code_editor._run_code_in_container("python:3.11-slim", code, "main.py", timeout)
+    return code_editor._run_code_in_container(
+        "python:3.11-slim", [{"path": "main.py", "content": code}], "main.py", timeout
+    )
 
 
 def test_run_code_has_no_network(app):
@@ -130,7 +132,7 @@ def test_editor_autograder_run_grades_as_nobody(app, a1_image):
     with open(os.path.join(EXAMPLES, "A1", "calculator.py")) as f:
         content = f.read()
     results = code_editor._run_autograder_in_container(
-        a1_image, content, "calculator.py", f"it-{uuid.uuid4().hex[:8]}", 60
+        a1_image, [{"path": "calculator.py", "content": content}], f"it-{uuid.uuid4().hex[:8]}", 60
     )
     assert results is not None
     assert results["score"] > 0
