@@ -1,4 +1,5 @@
 import { DeleteOutlined } from "@ant-design/icons";
+import StarterFilesInput from "../../components/StarterFilesInput";
 import {
   Alert,
   Button,
@@ -104,6 +105,8 @@ export default () => {
         allow_file_upload,
         enable_code_editor,
         submission_files,
+        starter_files,
+        language,
         ai_feedback_enabled,
         use_course_ai_default,
         ai_feedback_provider,
@@ -138,6 +141,8 @@ export default () => {
         allow_file_upload: allow_file_upload !== false,
         enable_code_editor: !!enable_code_editor,
         submission_files: submission_files || [],
+        starter_files: starter_files || [],
+        language: language || "python",
         enableAiFeedback: !!ai_feedback_enabled,
         use_course_ai_default: use_course_ai_default !== false,
         ai_feedback_provider: ai_feedback_provider || "openai",
@@ -278,6 +283,8 @@ export default () => {
       allow_file_upload: values.allow_file_upload !== false,
       enable_code_editor: !!values.enable_code_editor,
       submission_files: values.submission_files || [],
+      starter_files: values.starter_files || [],
+      language: values.language || "python",
       enable_group: values.groupSubmission,
       group_size: values.limitGroupSize,
       leaderboard: values.leaderBoard,
@@ -384,6 +391,20 @@ export default () => {
           </Form.Item>
 
           <Form.Item
+            label="Language"
+            name="language"
+            tooltip="Sets the editor's default file, how Run runs code, and the container limits. Java runs files that have a main method."
+          >
+            <Select
+              aria-label="Programming language"
+              options={[
+                { value: "python", label: "Python" },
+                { value: "java", label: "Java" },
+              ]}
+            />
+          </Form.Item>
+
+          <Form.Item
             label="Required File Name(s)"
             name="submission_files"
             tooltip="The exact name your autograder copies from /autograder/submission/, e.g. calculator.py. Students cannot change it. Leave empty to let students choose."
@@ -395,6 +416,14 @@ export default () => {
               placeholder="e.g. calculator.py"
               aria-label="Required file names"
             />
+          </Form.Item>
+
+          <Form.Item
+            label="Starter Files"
+            name="starter_files"
+            tooltip="Files every student's code editor starts with, e.g. a template with function stubs. Students who already have a draft keep their own files."
+          >
+            <StarterFilesInput />
           </Form.Item>
 
           <Form.Item label="PUBLISHED" name="published">

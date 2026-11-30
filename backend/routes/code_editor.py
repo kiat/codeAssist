@@ -15,9 +15,28 @@ from api.models import CodeDraft, Assignment, Submission, User, AssignmentExtens
 from api.schemas import CodeDraftSchema, SubmissionSchema
 from util.errors import BadRequestError, NotFoundError, InternalProcessingError, SubmissionTimeoutError, ForbiddenError, TooManyRequestsError
 from util.url_utils import validate_ollama_url
-from util.submission_files import resolve_submission_name
+from util.submission_files import required_submission_files, resolve_submission_name
 from routes.submission import lock_student_submissions
+from util.workspace import (
+    format_files_for_prompt,
+    normalize_path,
+    primary_file,
+    require_files_present,
+    stored_submission,
+    submission_tar,
+    validate_files,
+    workspace_tar,
+)
+from util.results import results_score
 from util.sandbox import SANDBOX_USER, container_run_kwargs, run_autograder_command
+from util.languages import (
+    DEFAULT_RUN_IMAGES,
+    EXTRA_RUN_SECONDS,
+    assignment_language,
+    language_for_file,
+    not_runnable_message,
+    run_command,
+)
 from ai_feedback.integration import (
     async_get_ai_feedback,
     build_claude_messages_payload,
@@ -110,6 +129,65 @@ def _verify_enrollment(student_id, course_id):
         raise ForbiddenError("You are not enrolled in this course")
     return enrollment
 
+_MAX_EDITOR_CONTENT = 100000
+
+
+def _check_editor_payload(data):
+    """Checks that need no database: something to save, and not too much of it."""
+    if not data.get("assignment_id") or (data.get("content") is None and data.get("files") is None):
+        raise BadRequestError("Missing required fields: assignment_id, content")
+    content = data.get("content")
+    if isinstance(content, str) and len(content) > _MAX_EDITOR_CONTENT:
+        raise BadRequestError("Code content exceeds maximum length of 100KB")
+
+
+def _editor_files(data, assignment):
+    """The workspace a request sends: `files`, or the older single `content`/`file_name`.
+
+    A one-file workspace follows the single-file rule: when the instructor
+    requires exactly one name, the file is saved and graded under it.
+    """
+    if data.get("files") is not None:
+        files = validate_files(data["files"])
+        required = required_submission_files(assignment)
+        if (
+            len(files) == 1
+            and len(required) == 1
+            and "/" not in files[0]["path"]
+            and files[0]["path"] != required[0]
+        ):
+            files[0]["path"] = required[0]
+        return files
+    content = data.get("content")
+    if not isinstance(content, str):
+        raise BadRequestError("content must be text")
+    name = resolve_submission_name(assignment, data.get("file_name", "solution.py"))
+    return [{"path": name, "content": content}]
+
+
+def _entry_point(files, requested, assignment):
+    """The file run_code runs: the one the student asked for, else the main file."""
+    if requested:
+        try:
+            path = normalize_path(requested)
+        except BadRequestError:
+            path = None
+        if path and any(f["path"] == path for f in files):
+            return path
+    return primary_file(files, required_submission_files(assignment))["path"]
+
+
+def _draft_dump(draft):
+    """A draft as JSON, always with `files` (older drafts only have content/file_name)."""
+    dumped = dict(CodeDraftSchema().dump(draft))
+    if not dumped.get("files"):
+        dumped["files"] = [{
+            "path": dumped.get("file_name") or "solution.py",
+            "content": dumped.get("content") or "",
+        }]
+    return dumped
+
+
 def get_docker_client():
     global _docker_client
     if _docker_client is None:
@@ -121,22 +199,16 @@ def get_docker_client():
 def save_code_draft():
     """
     Save a code draft (auto-save or manual save).
-    Expects JSON: { student_id, assignment_id, content, file_name?, auto_saved? }
+    Expects JSON: { student_id, assignment_id, files: [{path, content}], auto_saved? }
+    (or the older single-file { content, file_name? }).
     """
     data = request.json
     student_id = data.get("student_id")
     assignment_id = data.get("assignment_id")
-    content = data.get("content")
-    file_name = data.get("file_name", "solution.py")
     auto_saved = data.get("auto_saved", False)
 
     _verify_student(student_id)
-
-    if not assignment_id or content is None:
-        raise BadRequestError("Missing required fields: assignment_id, content")
-
-    if len(content) > 100000:
-        raise BadRequestError("Code content exceeds maximum length of 100KB")
+    _check_editor_payload(data)
 
     assignment = db.session.query(Assignment).filter_by(id=assignment_id).first()
     if not assignment:
@@ -144,7 +216,8 @@ def save_code_draft():
     if not assignment.enable_code_editor:
         raise BadRequestError("Code editor is not enabled for this assignment.")
 
-    file_name = resolve_submission_name(assignment, file_name)
+    files = _editor_files(data, assignment)
+    main_file = primary_file(files, required_submission_files(assignment))
 
     # Find the latest version number for this student/assignment
     latest = (
@@ -159,8 +232,9 @@ def save_code_draft():
         id=str(uuid.uuid4()),
         student_id=student_id,
         assignment_id=assignment_id,
-        content=content,
-        file_name=file_name,
+        content=main_file["content"],
+        file_name=main_file["path"],
+        files=files,
         version_number=version_number,
         saved_at=datetime.now(timezone.utc),
         auto_saved=auto_saved,
@@ -169,7 +243,7 @@ def save_code_draft():
     db.session.add(draft)
     db.session.commit()
 
-    return jsonify(CodeDraftSchema().dump(draft)), 201
+    return jsonify(_draft_dump(draft)), 201
 
 
 @code_editor.route('/get_code_drafts', methods=["GET"])
@@ -248,29 +322,23 @@ def get_latest_draft():
     if not draft:
         return jsonify({"message": "No drafts found", "data": None}), 200
 
-    return jsonify(CodeDraftSchema().dump(draft)), 200
+    return jsonify(_draft_dump(draft)), 200
 
 
 @code_editor.route('/submit_code', methods=["POST"])
 def submit_code():
     """
     Submit code directly from the code editor (no file upload needed).
-    Expects JSON: { student_id, assignment_id, content, file_name? }
+    Expects JSON: { student_id, assignment_id, files: [{path, content}] }
+    (or the older single-file { content, file_name? }).
     Runs autograder if available, saves submission, triggers AI feedback.
     """
     data = request.json
     student_id = data.get("student_id")
     assignment_id = data.get("assignment_id")
-    content = data.get("content")
-    file_name = data.get("file_name", "solution.py")
 
     _verify_student(student_id)
-
-    if not assignment_id or content is None:
-        raise BadRequestError("Missing required fields: assignment_id, content")
-
-    if len(content) > 100000:
-        raise BadRequestError("Code content exceeds maximum length of 100KB")
+    _check_editor_payload(data)
 
     # Check assignment exists and is published
     assignment = db.session.query(Assignment).filter_by(id=assignment_id).first()
@@ -288,7 +356,11 @@ def submit_code():
     if not assignment.enable_code_editor:
         raise BadRequestError("Code editor is not enabled for this assignment.")
 
-    file_name = resolve_submission_name(assignment, file_name)
+    required_files = required_submission_files(assignment)
+    files = _editor_files(data, assignment)
+    require_files_present(files, required_files)
+    # One file is stored under its own name; several are stored as one zip.
+    file_name, code_bytes = stored_submission(files)
 
     # Verify student is enrolled in the course
     _verify_enrollment(student_id, assignment.course_id)
@@ -325,8 +397,8 @@ def submit_code():
         os.makedirs(directory, exist_ok=True)
 
     file_path = os.path.join(submissions_dir, file_name)
-    with open(file_path, 'w') as f:
-        f.write(content)
+    with open(file_path, 'wb') as f:
+        f.write(code_bytes)
 
     # Check if autograder exists
     if not assignment.autograder_image_name or assignment.autograder_image_name.strip() == "":
@@ -346,7 +418,7 @@ def submit_code():
             file_name=file_name,
             student_id=student_id,
             assignment_id=assignment_id,
-            student_code_file=content.encode('utf-8'),
+            student_code_file=code_bytes,
             results=None,
             score=None,
             execution_time=0.0,
@@ -360,7 +432,7 @@ def submit_code():
         db.session.commit()
 
         # Save a final draft copy
-        _save_final_draft(student_id, assignment_id, content, file_name)
+        _save_final_draft(student_id, assignment_id, files, required_files)
 
         return jsonify({
             "message": "Code submitted. No autograder found.",
@@ -375,15 +447,11 @@ def submit_code():
         detach=True,
         tty=True,
         command="tail -f /dev/null",
-        **container_run_kwargs(),
+        **container_run_kwargs(assignment_language(assignment)),
     )
 
     try:
-        tar_stream = io.BytesIO()
-        with tarfile.open(fileobj=tar_stream, mode="w") as tar:
-            tar.add(file_path, arcname=file_name)
-        tar_stream.seek(0)
-        container.put_archive("/autograder/submission/", tar_stream)
+        container.put_archive("/autograder/submission/", submission_tar(file_name, code_bytes))
 
         exec_proc = subprocess.run(
             run_autograder_command(temp_container_name),
@@ -427,7 +495,7 @@ def submit_code():
             file_name=file_name,
             student_id=student_id,
             assignment_id=assignment_id,
-            student_code_file=content.encode('utf-8'),
+            student_code_file=code_bytes,
             results=json.dumps(timeout_result).encode(),
             score=0,
             execution_time=float(assignment.autograder_timeout),
@@ -486,9 +554,9 @@ def submit_code():
             file_name=file_name,
             student_id=student_id,
             assignment_id=assignment_id,
-            student_code_file=content.encode('utf-8'),
+            student_code_file=code_bytes,
             results=open(host_results_json_path, 'rb').read(),
-            score=result_data.get('score'),
+            score=results_score(result_data, default=None),
             execution_time=float(result_data.get('execution_time', 0)),
             submitted_at=datetime.now(timezone.utc),
             active=True,
@@ -507,7 +575,7 @@ def submit_code():
         ).start()
 
         # Save a final draft copy
-        _save_final_draft(student_id, assignment_id, content, file_name)
+        _save_final_draft(student_id, assignment_id, files, required_files)
 
         return jsonify({
             "message": "Code submitted and autograded successfully",
@@ -521,8 +589,9 @@ def submit_code():
             pass
 
 
-def _save_final_draft(student_id, assignment_id, content, file_name):
+def _save_final_draft(student_id, assignment_id, files, required_files=None):
     """Save a non-auto-saved draft snapshot when the student explicitly submits."""
+    main_file = primary_file(files, required_files)
     latest = (
         db.session.query(CodeDraft)
         .filter_by(student_id=student_id, assignment_id=assignment_id)
@@ -535,8 +604,9 @@ def _save_final_draft(student_id, assignment_id, content, file_name):
         id=str(uuid.uuid4()),
         student_id=student_id,
         assignment_id=assignment_id,
-        content=content,
-        file_name=file_name,
+        content=main_file["content"],
+        file_name=main_file["path"],
+        files=files,
         version_number=version_number,
         saved_at=datetime.now(timezone.utc),
         auto_saved=False,
@@ -546,7 +616,7 @@ def _save_final_draft(student_id, assignment_id, content, file_name):
 
 
 # Default Python image used when no autograder is configured
-_DEFAULT_PYTHON_IMAGE = "python:3.11-slim"
+_DEFAULT_PYTHON_IMAGE = DEFAULT_RUN_IMAGES["python"]
 
 AI_CHAT_SYSTEM_PROMPT = (
     "You are an AI coding assistant for a programming course. "
@@ -556,10 +626,13 @@ AI_CHAT_SYSTEM_PROMPT = (
 )
 
 
-def _run_code_in_container(image, content, file_name, timeout):
+def _run_code_in_container(image, files, command, timeout, language="python"):
     """
-    Run student code inside a Docker container and return
-    (stdout_text, stderr_text, return_code).
+    Run a student's workspace inside a Docker container and return
+    (stdout_text, stderr_text, return_code). All files are copied to
+    /tmp/run/ with their folders, and `command` (from
+    util/languages.py::run_command) runs from there, so imports between the
+    student's files work.
     """
     run_uuid = uuid.uuid4().hex[:8]
     container_name = f"run_{run_uuid}"
@@ -574,34 +647,16 @@ def _run_code_in_container(image, content, file_name, timeout):
             command="tail -f /dev/null",
             # Nothing in this container needs root.
             user=SANDBOX_USER,
-            **container_run_kwargs(supervisor=False),
+            **container_run_kwargs(language, supervisor=False),
         )
-
-        # Write code to a temp file on disk, then put it in the container
-        tmp_dir = os.path.join(
-            os.path.dirname(os.path.abspath(__file__)),
-            'upload_autograder', 'runs', f'_run_{run_uuid}',
-        )
-        os.makedirs(tmp_dir, exist_ok=True)
-        tmp_path = os.path.join(tmp_dir, file_name)
-        with open(tmp_path, 'w') as f:
-            f.write(content)
 
         # Create the /tmp/run/ directory inside the container first
         container.exec_run("mkdir -p /tmp/run/")
+        container.put_archive("/tmp/run/", workspace_tar(files))
 
-        tar_stream = io.BytesIO()
-        with tarfile.open(fileobj=tar_stream, mode="w") as tar:
-            tar.add(tmp_path, arcname=file_name)
-        tar_stream.seek(0)
-        container.put_archive("/tmp/run/", tar_stream)
-
-        # Execute the Python file and capture stdout + stderr
+        # Execute the entry file and capture stdout + stderr
         exec_proc = subprocess.run(
-            [
-                "docker", "exec", container_name,
-                "python", f"/tmp/run/{file_name}",
-            ],
+            ["docker", "exec", "-w", "/tmp/run", "-e", "HOME=/tmp", container_name, *command],
             capture_output=True,
             timeout=timeout,
         )
@@ -621,21 +676,15 @@ def _run_code_in_container(image, content, file_name, timeout):
                 pass
 
 
-def _run_autograder_in_container(image, content, file_name, assignment_id, timeout):
+def _run_autograder_in_container(image, files, assignment_id, timeout, language="python"):
     """
-    Run the autograder Docker image and return the parsed results dict,
-    or None on failure.
+    Run the autograder Docker image on a workspace and return the parsed
+    results dict, or None on failure.
     """
     run_uuid = uuid.uuid4().hex[:8]
     container_name = f"run_{run_uuid}"
     container = None
-    current_dir = os.path.dirname(os.path.abspath(__file__))
-    assignment_dir = os.path.join(current_dir, 'upload_autograder', 'runs', assignment_id)
-    submissions_dir = os.path.join(assignment_dir, "run", run_uuid)
-    os.makedirs(submissions_dir, exist_ok=True)
-    file_path = os.path.join(submissions_dir, file_name)
-    with open(file_path, 'w') as f:
-        f.write(content)
+    file_name, code_bytes = stored_submission(files)
 
     try:
         container = get_docker_client().containers.run(
@@ -644,14 +693,10 @@ def _run_autograder_in_container(image, content, file_name, assignment_id, timeo
             detach=True,
             tty=True,
             command="tail -f /dev/null",
-            **container_run_kwargs(),
+            **container_run_kwargs(language),
         )
 
-        tar_stream = io.BytesIO()
-        with tarfile.open(fileobj=tar_stream, mode="w") as tar:
-            tar.add(file_path, arcname=file_name)
-        tar_stream.seek(0)
-        container.put_archive("/autograder/submission/", tar_stream)
+        container.put_archive("/autograder/submission/", submission_tar(file_name, code_bytes))
 
         exec_proc = subprocess.run(
             run_autograder_command(container_name),
@@ -801,7 +846,9 @@ def _get_ai_chat_reply(
 def run_code():
     """
     Run code without creating a submission.
-    Expects JSON: { student_id, assignment_id, content, file_name? }
+    Expects JSON: { student_id, assignment_id, files: [{path, content}], entry_point? }
+    (or the older single-file { content, file_name? }). entry_point is the
+    file to run, by default the first required file.
 
     Always returns the program's stdout/stderr output.
     If an autograder Docker image is configured the code is also
@@ -811,17 +858,10 @@ def run_code():
     data = request.json
     student_id = data.get("student_id")
     assignment_id = data.get("assignment_id")
-    content = data.get("content")
-    file_name = data.get("file_name", "solution.py")
 
     _verify_student(student_id)
     _check_run_code_rate_limit(student_id)
-
-    if not assignment_id or content is None:
-        raise BadRequestError("Missing required fields: assignment_id, content")
-
-    if len(content) > 100000:
-        raise BadRequestError("Code content exceeds maximum length of 100KB")
+    _check_editor_payload(data)
 
     # Check assignment exists and is published
     assignment = db.session.query(Assignment).filter_by(id=assignment_id).first()
@@ -832,7 +872,8 @@ def run_code():
     if not assignment.enable_code_editor:
         raise BadRequestError("Code editor submissions are not allowed for this assignment.")
 
-    file_name = resolve_submission_name(assignment, file_name)
+    files = _editor_files(data, assignment)
+    entry_point = _entry_point(files, data.get("entry_point"), assignment)
 
     if not assignment.published:
         raise BadRequestError("Assignment is not published yet.")
@@ -869,29 +910,37 @@ def run_code():
         assignment.autograder_image_name
         and assignment.autograder_image_name.strip()
     )
-    timeout = assignment.autograder_timeout or 30
+    language = assignment_language(assignment)
+    entry_language = language_for_file(entry_point) or language
+    timeout = (assignment.autograder_timeout or 30) + EXTRA_RUN_SECONDS.get(entry_language, 0)
 
     # ------------------------------------------------------------------
-    # 1. Always run the student's code and capture stdout / stderr
+    # 1. Run the open file (Python, or Java with a main method) and
+    #    capture stdout / stderr
     # ------------------------------------------------------------------
     run_image = (
         assignment.autograder_image_name if has_autograder
-        else _DEFAULT_PYTHON_IMAGE
+        else DEFAULT_RUN_IMAGES[entry_language]
     )
-    try:
-        stdout_text, stderr_text, return_code = _run_code_in_container(
-            run_image, content, file_name, timeout,
-        )
-    except Exception as e:
-        # Log details server-side but return sanitized error to client
-        logger.error(f"RUN_CODE error: {e}", exc_info=True)
-        return jsonify({
-            "output": "An error occurred while running your code. Please try again.",
-            "programOutput": "",
-            "passed": False,
-            "score": 0,
-            "tests": [],
-        }), 200
+    entry_source = next((f["content"] for f in files if f["path"] == entry_point), "")
+    command = run_command(entry_point, entry_source)
+    if command is not None:
+        try:
+            stdout_text, stderr_text, return_code = _run_code_in_container(
+                run_image, files, command, timeout, entry_language,
+            )
+        except Exception as e:
+            # Log details server-side but return sanitized error to client
+            logger.error(f"RUN_CODE error: {e}", exc_info=True)
+            return jsonify({
+                "output": "An error occurred while running your code. Please try again.",
+                "programOutput": "",
+                "passed": False,
+                "score": 0,
+                "tests": [],
+            }), 200
+    else:
+        stdout_text, stderr_text, return_code = "", "", None
 
     # Build the human-readable output string from stdout / stderr
     output_parts = []
@@ -900,7 +949,9 @@ def run_code():
     if stderr_text.strip():
         output_parts.append("--- stderr ---\n" + stderr_text)
     program_output = "\n".join(output_parts).strip()
-    if not program_output:
+    if return_code is None:
+        program_output = not_runnable_message(entry_point, entry_source, has_autograder)
+    elif not program_output:
         program_output = "(no output)"
 
     # ------------------------------------------------------------------
@@ -913,8 +964,7 @@ def run_code():
     if has_autograder:
         try:
             result_data = _run_autograder_in_container(
-                assignment.autograder_image_name, content,
-                file_name, assignment_id, timeout,
+                assignment.autograder_image_name, files, assignment_id, timeout, language,
             )
         except Exception as e:
             print(f"RUN_CODE autograder error: {e}", flush=True)
@@ -922,7 +972,7 @@ def run_code():
 
         if result_data is not None:
             tests = result_data.get("tests", [])
-            score = result_data.get("score", 0)
+            score = results_score(result_data, default=0)
             # Use autograder score to determine pass/fail when available
             passed = score > 0 or return_code == 0
             # If autograder produced its own output, append it
@@ -945,7 +995,7 @@ def run_code():
 def ai_chat():
     """
     Chat with AI about the current code.
-    Expects JSON: { student_id, assignment_id, message, code, prompt_id? }
+    Expects JSON: { student_id, assignment_id, message, files or code, prompt_id? }
     Returns: { reply: "...", feedback_status: { remaining, wait_seconds } }
     """
     data = request.json
@@ -956,6 +1006,9 @@ def ai_chat():
     prompt_id = data.get("prompt_id")
 
     student = _verify_student(student_id)
+    if data.get("files") is not None:
+        # The whole workspace, formatted the way zip submissions are.
+        code = format_files_for_prompt(validate_files(data["files"]))
 
     if not user_message:
         raise BadRequestError("Missing message")

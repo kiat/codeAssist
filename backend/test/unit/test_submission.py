@@ -3308,3 +3308,223 @@ def test_grade_script_kills_only_sandbox_user_processes(app):
     lines = _grade_script_lines()
     assert "kill -9 -1 2>/dev/null" not in lines
     assert sum(line == kill for line in lines) == 2
+
+
+def _capture_dockerfile(mocker):
+    """Patch the Docker client so images.build records the Dockerfile, then fails the build."""
+    captured = {}
+
+    def fake_build(path, tag):
+        with open(os.path.join(path, "Dockerfile")) as f:
+            captured["dockerfile"] = f.read()
+        raise docker.errors.BuildError("stop after capture", build_log=[])
+
+    docker_client = mocker.patch("routes.submission.get_docker_client").return_value
+    docker_client.images.build.side_effect = fake_build
+    return captured
+
+
+def test_upload_assignment_autograder_uses_shared_dockerfile(client, mocker, login_as):
+    from util.autograder_images import autograder_dockerfile
+
+    assignment_id = str(uuid.uuid4())
+    fake_assignment = mocker.Mock(id=assignment_id, course_id="course1")
+    mock_query = mocker.patch("routes.submission.db.session.query")
+    mock_query.return_value.filter_by.return_value.first.return_value = fake_assignment
+    mocker.patch("util.auth.get_user_course_role", return_value="instructor")
+    login_as("instructor1")
+    captured = _capture_dockerfile(mocker)
+
+    try:
+        response = client.post(
+            "/upload_assignment_autograder",
+            data={
+                "file": (io.BytesIO(b"PK"), "autograder.zip"),
+                "assignment_id": assignment_id,
+                "autograder_timeout": "60",
+            },
+            content_type="multipart/form-data",
+        )
+    finally:
+        _cleanup_submission_dirs(assignment_id)
+
+    assert response.status_code == 500
+    assert captured["dockerfile"] == autograder_dockerfile("autograder.zip")
+
+
+def test_test_autograder_submission_uses_shared_dockerfile(client, mocker, login_as):
+    from util.autograder_images import autograder_dockerfile
+
+    mocker.patch("util.auth.get_user_course_role", return_value="instructor")
+    login_as("instructor1")
+    captured = _capture_dockerfile(mocker)
+
+    with pytest.raises(docker.errors.BuildError):
+        client.post(
+            "/test_autograder_submission",
+            data={
+                "submission_file": (io.BytesIO(b"print('hi')"), "calculator.py"),
+                "autograder_zip": (io.BytesIO(b"PK"), "autograder.zip"),
+                "course_id": "course1",
+            },
+            content_type="multipart/form-data",
+        )
+
+    assert captured["dockerfile"] == autograder_dockerfile("autograder.zip")
+
+
+def test_grading_scores_results_without_top_level_score(app, mocker):
+    """Gradescope's Java sample writes per-test scores only; the total is their sum."""
+    from routes.submission import grade_staged_submission, GRADE_OUTCOME_GRADED
+    from util.timing import StepTimer
+
+    assignment = mocker.Mock(id=str(uuid.uuid4()), autograder_timeout=30)
+    mocker.patch("routes.submission.db.session.rollback")
+    mocker.patch("routes.submission.get_or_create_assignment_container", return_value=mocker.Mock())
+    mocker.patch(
+        "routes.submission.run_grading",
+        return_value=mocker.Mock(
+            returncode=0,
+            stderr=b"",
+            stdout=(
+                b'{"execution_time": 12, "tests": [{"name": "a", "score": 1.0, "max_score": 1.0},'
+                b' {"name": "b", "score": 0.0, "max_score": 1.0}, {"name": "c", "score": 1.0, "max_score": 1.0}]}'
+            ),
+        ),
+    )
+
+    outcome = grade_staged_submission(assignment, "/tmp/IntList.java", "IntList.java", StepTimer())
+
+    assert outcome.kind == GRADE_OUTCOME_GRADED
+    assert outcome.score == 2.0
+
+
+# ---------------------------------------------------------------------------
+# Multi-file uploads
+# ---------------------------------------------------------------------------
+
+def test_upload_submission_several_files_are_stored_as_a_zip(client, mocker):
+    assignment_id = str(uuid.uuid4())
+    _mock_assignment_lookups(mocker, _open_upload_assignment(mocker, ["Fraction.java", "FractionCalculator.java"]))
+    add = mocker.patch("routes.submission.db.session.add")
+
+    try:
+        response = client.post(
+            "/upload_submission",
+            data={
+                "assignment_id": assignment_id,
+                "student_id": str(uuid.uuid4()),
+                "files": [
+                    (io.BytesIO(b"class Fraction {}"), "Fraction.java"),
+                    (io.BytesIO(b"class FractionCalculator {}"), "FractionCalculator.java"),
+                    (io.BytesIO(b"notes"), "notes.txt"),
+                ],
+            },
+        )
+
+        assert response.status_code == 200, response.get_json()
+        saved = [c.args[0] for c in add.call_args_list if isinstance(c.args[0], Submission)][-1]
+        assert saved.file_name == "submission.zip"
+        with zipfile.ZipFile(io.BytesIO(saved.student_code_file)) as zf:
+            assert sorted(zf.namelist()) == ["Fraction.java", "FractionCalculator.java", "notes.txt"]
+    finally:
+        _cleanup_submission_dirs(assignment_id)
+
+
+def test_upload_submission_several_files_missing_required(client, mocker):
+    assignment_id = str(uuid.uuid4())
+    _mock_assignment_lookups(mocker, _open_upload_assignment(mocker, ["Fraction.java", "FractionCalculator.java"]))
+
+    try:
+        response = client.post(
+            "/upload_submission",
+            data={
+                "assignment_id": assignment_id,
+                "student_id": str(uuid.uuid4()),
+                "files": [
+                    (io.BytesIO(b"class Fraction {}"), "Fraction.java"),
+                    (io.BytesIO(b"x"), "Other.java"),
+                ],
+            },
+        )
+
+        assert response.status_code == 400
+        assert "FractionCalculator.java" in response.get_json()["message"]
+    finally:
+        _cleanup_submission_dirs(assignment_id)
+
+
+def test_upload_submission_single_file_part_still_works(client, mocker):
+    """The older single "file" part keeps the rename-to-required-name rule."""
+    assignment_id = str(uuid.uuid4())
+    _mock_assignment_lookups(mocker, _open_upload_assignment(mocker, ["calculator.py"]))
+    add = mocker.patch("routes.submission.db.session.add")
+
+    try:
+        response = client.post(
+            "/upload_submission",
+            data={
+                "assignment_id": assignment_id,
+                "student_id": str(uuid.uuid4()),
+                "files": [(io.BytesIO(b"print(1)"), "calc.py")],
+            },
+        )
+
+        assert response.status_code == 200
+        saved = [c.args[0] for c in add.call_args_list if isinstance(c.args[0], Submission)][-1]
+        assert saved.file_name == "calculator.py"
+    finally:
+        _cleanup_submission_dirs(assignment_id)
+
+
+def test_run_grading_sends_zip_with_extracted_files(mocker, tmp_path):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("calculator.py", "x = 1")
+        zf.writestr("lib/helper.py", "y = 2")
+    zip_path = tmp_path / "submission.zip"
+    zip_path.write_bytes(buf.getvalue())
+    run = mocker.patch("routes.submission.subprocess.run", return_value=SimpleNamespace(returncode=0, stdout=b"", stderr=b""))
+
+    submission_module.run_grading(mocker.Mock(name="c"), str(zip_path), "submission.zip", 10)
+
+    with tarfile.open(fileobj=io.BytesIO(run.call_args.kwargs["input"])) as tar:
+        assert sorted(tar.getnames()) == ["calculator.py", "lib/helper.py", "submission.zip"]
+
+
+def test_get_submission_details_includes_source_files(client, mocker):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("Main.java", "class Main {}")
+        zf.writestr("Helper.java", "class Helper {}")
+    fake_submission = mocker.Mock()
+    fake_submission.student_id = "stu1"
+    fake_submission.assignment_id = "assgn1"
+    fake_submission.file_name = "submission.zip"
+    fake_submission.student_code_file = buf.getvalue()
+    dummy_query = mocker.patch("routes.submission.db.session.query")
+    dummy_query.return_value.filter_by.return_value.first.return_value = fake_submission
+    mocker.patch("routes.submission.SubmissionSchema").return_value.dump.return_value = {"id": "sub1"}
+
+    response = client.get("/get_submission_details?submission_id=sub1")
+
+    assert response.status_code == 200
+    assert response.get_json()["source_files"] == [
+        {"path": "Main.java", "content": "class Main {}"},
+        {"path": "Helper.java", "content": "class Helper {}"},
+    ]
+
+
+def test_submission_schema_dumps_a_compressed_zip_as_text():
+    """A real (deflated) zip is not UTF-8; dumping it must not crash."""
+    from api.schemas import SubmissionSchema
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("Main.java", "class Main { int x = 1; }" * 20)
+    sub = Submission(
+        id="s1", file_name="submission.zip", submission_number=1, student_id="u", assignment_id="a",
+        student_code_file=buf.getvalue(), completed=True, active=True,
+    )
+    dumped = SubmissionSchema().dump(sub)
+    assert "File: Main.java" in dumped["student_code_file"]

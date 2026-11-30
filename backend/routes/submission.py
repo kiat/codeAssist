@@ -21,7 +21,17 @@ from util.errors import BadRequestError, InternalProcessingError, ConflictError,
 from util.auth import get_user_course_role, require_authenticated, require_course_role
 from util.csv_utils import csv_safe_cell
 from util.submission_files import required_submission_files
+from util.workspace import (
+    require_files_present,
+    source_files,
+    stored_submission,
+    submission_tar,
+    validate_files,
+)
 from util.timing import StepTimer
+from util.results import results_score
+from util.autograder_images import autograder_dockerfile
+from util.languages import assignment_language, normalize_language
 from util.sandbox import (
     SANDBOX_UID,
     SANDBOX_USER,
@@ -413,14 +423,16 @@ cat /autograder/results/results.json || exit {GRADE_EXIT_NO_RESULTS}
 
 
 def run_grading(container, file_path, filename, autograder_timeout):
-    '''Reset, copy in, run autograder and read results in one docker exec.'''
-    tar_stream = io.BytesIO()
-    with tarfile.open(fileobj=tar_stream, mode="w") as tar:
-        tar.add(file_path, arcname=filename)
+    '''Reset, copy in, run autograder and read results in one docker exec.
+
+    A .zip goes in together with its extracted files (util/workspace.py).
+    '''
+    with open(file_path, "rb") as f:
+        tar_bytes = submission_tar(filename, f.read())
     try:
         return subprocess.run(
             ["docker", "exec", "-i", container.name, "sh", "-c", _GRADE_SCRIPT, "grade", str(autograder_timeout)],
-            input=tar_stream.getvalue(),
+            input=tar_bytes,
             capture_output=True,
             timeout=autograder_timeout + GRADE_OVERHEAD_TIMEOUT,
         )
@@ -503,7 +515,7 @@ def grade_staged_submission(assignment, file_path, filename, timer):
         results_payload = json.loads(results_json_content)
         if not isinstance(results_payload, dict):
             raise ValueError("results.json is not a JSON object")
-        score = results_payload["score"]
+        score = results_score(results_payload)
     except (json.JSONDecodeError, ValueError, KeyError, TypeError) as exc:
         logger.warning(
             "Autograder returned unusable results for assignment %s: %s",
@@ -531,7 +543,7 @@ def _run_assignment_container(assignment, container_name):
         detach=True,
         tty=True,
         command="tail -f /dev/null",
-        **container_run_kwargs(),
+        **container_run_kwargs(assignment_language(assignment)),
     )
 
 
@@ -577,7 +589,9 @@ def get_or_create_assignment_container(assignment):
     if container is not None:
         try:
             container.reload()
-            if _container_image_is_stale(container, assignment) or container_sandbox_is_stale(container):
+            if _container_image_is_stale(container, assignment) or container_sandbox_is_stale(
+                container, assignment_language(assignment)
+            ):
                 discard_container(
                     container,
                     "Failed to stop/remove stale container %s for assignment %s",
@@ -690,6 +704,41 @@ def stage_submission(submissions_dir, file, filename):
     file_path = os.path.join(submissions_dir, filename)
     file.save(file_path)
     return file_path
+
+
+def stage_upload(submissions_dir, uploads, assignment):
+    '''Save an upload of one or more files for grading. Returns (filename, file_path).
+
+    One file keeps today's rules: with exactly one required name it is saved
+    under that name (the extension must match). Several files must include
+    every required file, and are stored and graded as one zip, see
+    util/workspace.py.
+    '''
+    required_files = required_submission_files(assignment)
+    if len(uploads) > 1:
+        # Only the base name: browsers may send a folder path for a folder upload.
+        files = validate_files([
+            {"path": os.path.basename(upload.filename.replace("\\", "/")), "content": upload.read()}
+            for upload in uploads
+        ])
+        require_files_present(files, required_files)
+        filename, data = stored_submission(files)
+        os.makedirs(submissions_dir, exist_ok=True)
+        file_path = os.path.join(submissions_dir, filename)
+        with open(file_path, "wb") as f:
+            f.write(data)
+        return filename, file_path
+
+    file = uploads[0]
+    filename = secure_filename(file.filename)
+    # With one required file name, save the upload under it so the autograder
+    # finds it. Several required names means a zip; that is left as uploaded.
+    if len(required_files) == 1:
+        required_name = required_files[0]
+        if os.path.splitext(filename)[1].lower() != os.path.splitext(required_name)[1].lower():
+            raise BadRequestError(f"This assignment requires a file named {required_name}")
+        filename = required_name
+    return filename, stage_submission(submissions_dir, file, filename)
 
 def archive_dir(assignment_id, submission_id):
     current_dir = os.path.dirname(os.path.abspath(__file__))
@@ -902,12 +951,13 @@ def get_submissions():
 @submission.route('/upload_submission', methods=["POST"])
 def upload_submission():
     timer = StepTimer()
-    if "file" not in request.files:
+    # One file as "file", or several as repeated "files" parts.
+    uploads = request.files.getlist("files") or request.files.getlist("file")
+    if not uploads:
         raise BadRequestError("No file part")
-    file = request.files["file"]
     assignment_id = request.form.get("assignment_id")
     student_id = request.form.get("student_id")
-    if not assignment_id or not student_id or not file.filename:
+    if not assignment_id or not student_id or not all(upload.filename for upload in uploads):
         raise BadRequestError("Missing required fields")
 
     # Note: We intentionally do NOT pass assignment_id here.
@@ -956,19 +1006,10 @@ def upload_submission():
 
 
     timer.lap("validate")
-    filename = secure_filename(file.filename)
-    # With one required file name, save the upload under it so the autograder
-    # finds it. Several required names means a zip; that is left as uploaded.
-    required_files = required_submission_files(assignment)
-    if len(required_files) == 1:
-        required_name = required_files[0]
-        if os.path.splitext(filename)[1].lower() != os.path.splitext(required_name)[1].lower():
-            raise BadRequestError(f"This assignment requires a file named {required_name}")
-        filename = required_name
     submission_id = uuid.uuid4()
     submissions_dir = staging_dir(assignment_id, submission_id)
 
-    file_path = stage_submission(submissions_dir, file, filename)
+    filename, file_path = stage_upload(submissions_dir, uploads, assignment)
     timer.lap("stage")
     handed_to_worker = False
     try:
@@ -1085,17 +1126,7 @@ def upload_assignment_autograder():
         raise NotFoundError("Assignment not found")
 
     # Write Dockerfile
-    dockerfile_content = """
-    FROM python:3.9-slim
-    RUN apt-get update && apt-get install -y --no-install-recommends python3-pip python3-dev unzip && rm -rf /var/lib/apt/lists/*
-    COPY *.zip /autograder/
-    RUN unzip /autograder/*.zip -d /autograder/source && \\
-        chmod +x /autograder/source/setup.sh && /autograder/source/setup.sh && \\
-        chmod +x /autograder/source/run_autograder && \\
-        mkdir -p /autograder/results /autograder/submission
-    WORKDIR /autograder
-    CMD ["/bin/bash", "/autograder/source/run_autograder"]
-    """
+    dockerfile_content = autograder_dockerfile(filename)
     with open(os.path.join(assignment_dir, 'Dockerfile'), 'w') as f:
         f.write(dockerfile_content)
 
@@ -1827,6 +1858,11 @@ def get_submission_details():
         raise NotFoundError("Assignment not found")
 
     submission = SubmissionSchema().dump(submission_to_get)
+    # Each submitted file as text, for the result page's file tabs. Not a
+    # grade field, so it is not redacted while grades are held.
+    submission["source_files"] = source_files(
+        submission_to_get.file_name, submission_to_get.student_code_file
+    )
     submission = _apply_grade_visibility(submission, assignment, session.get("user_id"))
     return jsonify(submission), 200
 
@@ -1909,14 +1945,10 @@ def rerun_submission_autograder():
             detach=True,
             tty=True,
             command="tail -f /dev/null",
-            **container_run_kwargs(),
+            **container_run_kwargs(assignment_language(assignment)),
         )
 
-        tar_stream = io.BytesIO()
-        with tarfile.open(fileobj=tar_stream, mode="w") as tar:
-            tar.add(file_path, arcname=filename)
-        tar_stream.seek(0)
-        container.put_archive("/autograder/submission/", tar_stream)
+        container.put_archive("/autograder/submission/", submission_tar(filename, student_code))
 
         exec_proc = subprocess.run(
             run_autograder_command(temp_container_name),
@@ -1995,7 +2027,7 @@ def rerun_submission_autograder():
         file.write(results_json_content)
 
     submission_to_rerun.results = results_json_content.encode()
-    submission_to_rerun.score = parsed_results.get("score")
+    submission_to_rerun.score = results_score(parsed_results, default=None)
     try:
         submission_to_rerun.execution_time = float(
             parsed_results.get("execution_time", 0) or 0
@@ -2120,11 +2152,14 @@ def test_autograder_submission():
 
     assignment_id = request.form.get("assignment_id")
     course_id = request.form.get("course_id")
+    # The create-assignment page has no assignment yet, so it sends the language.
+    dry_run_language = normalize_language(request.form.get("language"))
     if assignment_id:
         assignment_for_auth = db.session.query(Assignment).filter_by(id=assignment_id).first()
         if not assignment_for_auth:
             raise NotFoundError("Assignment not found")
         course_id = assignment_for_auth.course_id
+        dry_run_language = assignment_language(assignment_for_auth)
     elif not course_id:
         raise BadRequestError("Missing assignment_id or course_id")
 
@@ -2142,17 +2177,7 @@ def test_autograder_submission():
     autograder_zip.save(autograder_path)
 
     # Write Dockerfile
-    dockerfile_content = f"""
-    FROM python:3.9-slim
-    RUN apt-get update && apt-get install -y --no-install-recommends python3-pip python3-dev unzip && rm -rf /var/lib/apt/lists/*
-    COPY {os.path.basename(autograder_path)} /autograder/
-    RUN unzip /autograder/{os.path.basename(autograder_path)} -d /autograder/source && \
-        chmod +x /autograder/source/setup.sh && /autograder/source/setup.sh && \
-        chmod +x /autograder/source/run_autograder && \
-        mkdir -p /autograder/results /autograder/submission
-    WORKDIR /autograder
-    CMD ["/bin/bash", "/autograder/source/run_autograder"]
-    """
+    dockerfile_content = autograder_dockerfile(os.path.basename(autograder_path))
     with open(os.path.join(temp_dir, 'Dockerfile'), 'w') as f:
         f.write(dockerfile_content)
 
@@ -2165,15 +2190,15 @@ def test_autograder_submission():
         # Start container
         container = get_docker_client().containers.run(
             image_tag, detach=True, tty=True, command="tail -f /dev/null",
-            **container_run_kwargs(),
+            **container_run_kwargs(dry_run_language),
         )
 
-        # Copy submission
-        tar_stream = io.BytesIO()
-        with tarfile.open(fileobj=tar_stream, mode="w") as tar:
-            tar.add(submission_path, arcname=os.path.basename(submission_path))
-        tar_stream.seek(0)
-        container.put_archive("/autograder/submission/", tar_stream)
+        # Copy submission (a .zip goes in with its extracted files)
+        with open(submission_path, "rb") as f:
+            container.put_archive(
+                "/autograder/submission/",
+                submission_tar(os.path.basename(submission_path), f.read()),
+            )
 
         # Run grading
         exec_proc = container.exec_run(["sh", "-c", RUN_AUTOGRADER_AS_NOBODY])
@@ -2205,6 +2230,6 @@ def test_autograder_submission():
     return jsonify({
         "message": "Dry run successful",
         "results": result_json,
-        "score": result_json.get("score"),
+        "score": results_score(result_json, default=None),
         "active": result_json.get("active")
     }), 200

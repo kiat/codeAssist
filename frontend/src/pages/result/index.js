@@ -28,6 +28,7 @@ export default function AssignmentResult() {
   const [autoGraderPoints, setAutograderPoints] = useState(0);
   const [assignmentName, setAssignmentName] = useState(""); // Placeholder value
   const [requiredFileName, setRequiredFileName] = useState(null);
+  const [requiredFiles, setRequiredFiles] = useState([]);
   // changing the whole file to use the submisison id in the params instead of teh assingment id and submission id passed in
   const { submissionId } = useParams();
   const [assignmentId, setAssignmentId] = useState("");
@@ -191,6 +192,7 @@ export default function AssignmentResult() {
           setEnableCodeEditor(!!res.data.enable_code_editor);
           const requiredFiles = res.data.submission_files || [];
           setRequiredFileName(requiredFiles.length === 1 ? requiredFiles[0] : null);
+          setRequiredFiles(requiredFiles);
           if (extension?.data.due_date_extension) {
             setDueDate(moment(extension.data.due_date_extension).valueOf());
           }
@@ -420,6 +422,7 @@ export default function AssignmentResult() {
         assignmentID={assignmentId}
         assignmentTitle={assignmentName}
         requiredFileName={requiredFileName}
+        requiredFiles={requiredFiles}
         extra={() => Reload()}
       />
       <SubmissionHistoryModal

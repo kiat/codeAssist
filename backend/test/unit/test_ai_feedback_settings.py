@@ -593,3 +593,14 @@ def test_update_assignment_ai_settings_skips_model_check_when_model_untouched():
     )
 
     assert assignment.ai_feedback_model == "gemini-1.5-pro"
+
+
+def test_feedback_context_names_the_programming_language():
+    from types import SimpleNamespace
+    from ai_feedback.settings import build_allowed_feedback_context, render_feedback_context
+
+    assignment = SimpleNamespace(language="java", ai_allowed_inputs=None, description="", name="A4")
+    context = build_allowed_feedback_context(assignment, code_text="class Main {}")
+
+    assert context["programming_language"] == "Java"
+    assert render_feedback_context(context).startswith("Programming language:\nJava")

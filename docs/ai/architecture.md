@@ -84,7 +84,7 @@ Student Code Editor → AIChatPanel preset prompt → POST /ai_chat
 | Module | Responsibility |
 |--------|---------------|
 | `ai_feedback/settings.py` | Prompt normalization, allowed-input normalization/filtering, usage-limit checks, chat history read/write, request tracking |
-| `ai_feedback/source_extraction.py` | Safe source extraction for AI feedback from normal source files and ZIP archives |
+| `ai_feedback/source_extraction.py` | Safe source extraction for AI feedback from normal source files, Jupyter notebooks (`.ipynb`) and ZIP archives. A notebook becomes its code and markdown cells (`Cell N (code):` blocks); outputs, including base64 images, are dropped. A notebook file may be up to 5 MB because of outputs, but its cells must fit the usual 1 MB source limit |
 | `ai_feedback/integration.py` | Provider calls (OpenAI/Gemini Developer API/Gemini over Vertex AI/Claude/Ollama), prompt construction, JSON response parsing/repair, async submission-feedback orchestration |
 | `ai_feedback/providers/` | Shared provider abstractions, Gemini/Vertex client construction, model validation, and provider-error classification |
 | `routes/code_editor.py` | Student-facing: `/save_code_draft`, `/get_code_drafts`, `/get_latest_draft`, `/submit_code`, `/run_code`, `/ai_chat`, `/ai_feedback_status` |

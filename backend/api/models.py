@@ -88,6 +88,12 @@ class Assignment(db.Model):
     # File names the autograder copies from /autograder/submission/, set by the
     # instructor. Null means the student picks the name.
     submission_files = db.Column(db.JSON, nullable=True)
+    # Files a student's editor starts with: [{"path": ..., "content": ...}].
+    # Null means the required file names, empty.
+    starter_files = db.Column(db.JSON, nullable=True)
+    # "python" or "java" (util/languages.py). Sets the editor's default file,
+    # how Run runs code, the container memory limit and the AI prompt wording.
+    language = db.Column(db.String, nullable=False, default="python", server_default="python")
 
     # -- Submission Method Settings --
     allow_file_upload = db.Column(db.Boolean, default=True)
@@ -258,6 +264,10 @@ class CodeDraft(db.Model):
     assignment_id = db.Column(UUID(as_uuid=False), db.ForeignKey("assignments.id", ondelete="CASCADE"), nullable=False, index=True)
     content = db.Column(db.Text, nullable=False)
     file_name = db.Column(db.String, nullable=True, default="solution.py")
+    # The whole workspace: [{"path": ..., "content": ...}]. content/file_name
+    # above hold the main file so older clients keep working. Null for drafts
+    # saved before multi-file support.
+    files = db.Column(db.JSON, nullable=True)
     version_number = db.Column(db.Integer, nullable=False, default=1)
     saved_at = db.Column(TIMESTAMP(timezone=True), nullable=False)
     auto_saved = db.Column(db.Boolean, nullable=False, default=False)

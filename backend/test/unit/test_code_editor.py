@@ -419,12 +419,8 @@ def test_submit_code_without_autograder_saves_submission_and_final_draft(client,
     assert saved_submission.submission_number == 3
     old_submission_filter.update.assert_called_once_with({'active': False})
     mock_commit.assert_called_once()
-    mock_save_final_draft.assert_called_once_with(
-        "stu-1",
-        "asgn-1",
-        "print('hi')",
-        "answer.py",
-    )
+    mock_save_final_draft.assert_called_once()
+    assert mock_save_final_draft.call_args.args[2] == [{"path": "answer.py", "content": "print('hi')"}]
 
 
 # ---------------------------------------------------------------------------
@@ -1156,7 +1152,7 @@ def test_submit_code_uses_required_file_name(client, mocker):
     assert resp.status_code == 200
     assert mock_add.call_args.args[0].file_name == "calculator.py"
     assert mock_open.call_args.args[0].endswith("calculator.py")
-    assert mock_save_final_draft.call_args.args[3] == "calculator.py"
+    assert mock_save_final_draft.call_args.args[2][0]["path"] == "calculator.py"
 
 
 def test_save_code_draft_sanitizes_file_name(client, mocker):
@@ -1218,4 +1214,357 @@ def test_run_code_uses_required_file_name(client, mocker):
     })
 
     assert resp.status_code == 200
-    assert run.call_args.args[2] == "calculator.py"
+    assert run.call_args.args[2] == ["python", "calculator.py"]
+
+
+
+def _open_run_assignment(mocker):
+    from datetime import datetime, timezone, timedelta
+
+    assignment = mocker.Mock()
+    assignment.enable_code_editor = True
+    assignment.published = True
+    assignment.late_submission = False
+    assignment.published_date = datetime.now(timezone.utc) - timedelta(days=1)
+    assignment.due_date = datetime.now(timezone.utc) + timedelta(days=1)
+    assignment.late_due_date = None
+    assignment.autograder_image_name = "autograder-java"
+    assignment.autograder_timeout = 30
+    return assignment
+
+
+def test_run_code_java_skips_python_and_uses_autograder_tests(client, mocker):
+    mocker.patch("routes.code_editor._verify_student")
+    mocker.patch("routes.code_editor._check_run_code_rate_limit")
+    mocker.patch("routes.code_editor._verify_enrollment")
+    mock_query = mocker.patch("routes.code_editor.db.session.query")
+    mock_query.return_value.filter_by.return_value.first.side_effect = [_open_run_assignment(mocker), None]
+    direct_run = mocker.patch("routes.code_editor._run_code_in_container")
+    mocker.patch("routes.code_editor._run_autograder_in_container", return_value={
+        "tests": [{"name": "a", "score": 1.0, "max_score": 1.0}, {"name": "b", "score": 1.0, "max_score": 1.0}],
+    })
+
+    resp = client.post("/run_code", json={
+        "student_id": "stu-1",
+        "assignment_id": "asgn-1",
+        "content": "public class IntList {}",
+        "file_name": "IntList.java",
+    })
+
+    assert resp.status_code == 200
+    body = resp.get_json()
+    direct_run.assert_not_called()
+    assert body["score"] == 2.0
+    assert body["passed"] is True
+    assert len(body["tests"]) == 2
+    assert "has no main method" in body["output"]
+
+
+def test_run_code_python_still_runs_directly(client, mocker):
+    mocker.patch("routes.code_editor._verify_student")
+    mocker.patch("routes.code_editor._check_run_code_rate_limit")
+    mocker.patch("routes.code_editor._verify_enrollment")
+    mock_query = mocker.patch("routes.code_editor.db.session.query")
+    mock_query.return_value.filter_by.return_value.first.side_effect = [_open_run_assignment(mocker), None]
+    direct_run = mocker.patch("routes.code_editor._run_code_in_container", return_value=("hi\n", "", 0))
+    mocker.patch("routes.code_editor._run_autograder_in_container", return_value={"score": 5, "tests": []})
+
+    resp = client.post("/run_code", json={
+        "student_id": "stu-1",
+        "assignment_id": "asgn-1",
+        "content": "print('hi')",
+        "file_name": "solution.py",
+    })
+
+    assert resp.status_code == 200
+    direct_run.assert_called_once()
+    assert resp.get_json()["output"].startswith("hi")
+    assert resp.get_json()["score"] == 5
+
+
+# ---------------------------------------------------------------------------
+# Multi-file workspaces (files: [{path, content}])
+# ---------------------------------------------------------------------------
+
+def _draft_query(mocker, assignment):
+    """db.session.query mock for save_code_draft: the assignment, then no earlier draft."""
+    assignment_query = mocker.Mock()
+    assignment_query.filter_by.return_value.first.return_value = assignment
+    draft_query = mocker.Mock()
+    draft_query.filter_by.return_value.order_by.return_value.first.return_value = None
+    return mocker.patch("routes.code_editor.db.session.query", side_effect=[assignment_query, draft_query])
+
+
+def test_save_code_draft_stores_whole_workspace(client, mocker):
+    mocker.patch("routes.code_editor._verify_student")
+    _draft_query(mocker, _open_editor_assignment(mocker, ["calculator.py"]))
+    mock_add = mocker.patch("routes.code_editor.db.session.add")
+    mocker.patch("routes.code_editor.db.session.commit")
+
+    files = [
+        {"path": "helpers/util.py", "content": "X = 1"},
+        {"path": "calculator.py", "content": "from helpers.util import X"},
+    ]
+    resp = client.post("/save_code_draft", json={"student_id": "stu-1", "assignment_id": "asgn-1", "files": files})
+
+    assert resp.status_code == 201
+    draft = mock_add.call_args.args[0]
+    assert draft.files == files
+    # The legacy single-file fields hold the required file.
+    assert draft.file_name == "calculator.py"
+    assert draft.content == "from helpers.util import X"
+    assert resp.get_json()["files"] == files
+
+
+def test_save_code_draft_rejects_path_traversal(client, mocker):
+    mocker.patch("routes.code_editor._verify_student")
+    _draft_query(mocker, _open_editor_assignment(mocker))
+    mock_add = mocker.patch("routes.code_editor.db.session.add")
+
+    resp = client.post("/save_code_draft", json={
+        "student_id": "stu-1",
+        "assignment_id": "asgn-1",
+        "files": [{"path": "../../etc/passwd", "content": "x"}],
+    })
+
+    assert resp.status_code == 400
+    mock_add.assert_not_called()
+
+
+def test_save_code_draft_single_file_takes_required_name(client, mocker):
+    mocker.patch("routes.code_editor._verify_student")
+    _draft_query(mocker, _open_editor_assignment(mocker, ["calculator.py"]))
+    mock_add = mocker.patch("routes.code_editor.db.session.add")
+    mocker.patch("routes.code_editor.db.session.commit")
+
+    resp = client.post("/save_code_draft", json={
+        "student_id": "stu-1",
+        "assignment_id": "asgn-1",
+        "files": [{"path": "a2.py", "content": "x"}],
+    })
+
+    assert resp.status_code == 201
+    assert mock_add.call_args.args[0].files == [{"path": "calculator.py", "content": "x"}]
+
+
+def test_get_latest_draft_adds_files_for_old_drafts(client, mocker):
+    mocker.patch("routes.code_editor._verify_student")
+    mock_query = mocker.patch("routes.code_editor.db.session.query")
+    mock_schema = mocker.patch("routes.code_editor.CodeDraftSchema")
+    mock_schema.return_value.dump.return_value = {"id": "d1", "content": "x = 1", "file_name": "a.py", "files": None}
+    mock_query.return_value.filter_by.return_value.order_by.return_value.first.return_value = mocker.Mock()
+
+    resp = client.get("/get_latest_draft?student_id=stu-1&assignment_id=asgn-1")
+
+    assert resp.status_code == 200
+    assert resp.get_json()["files"] == [{"path": "a.py", "content": "x = 1"}]
+
+
+def _submit_queries(mocker, assignment):
+    assignment_query = mocker.Mock()
+    assignment_query.filter_by.return_value.first.return_value = assignment
+    extension_query = mocker.Mock()
+    extension_query.filter_by.return_value.first.return_value = None
+    count_query = mocker.Mock()
+    count_query.filter_by.return_value.count.return_value = 0
+    mocker.patch("routes.code_editor.db.session.query", side_effect=[
+        assignment_query, extension_query, count_query, mocker.Mock(),
+    ])
+
+
+def test_submit_code_several_files_stores_a_zip(client, mocker):
+    import io
+    import zipfile
+
+    mocker.patch("routes.code_editor._verify_student")
+    mocker.patch("routes.code_editor._verify_enrollment")
+    _submit_queries(mocker, _open_editor_assignment(mocker, ["Fraction.java", "FractionCalculator.java"]))
+    mock_add = mocker.patch("routes.code_editor.db.session.add")
+    mocker.patch("routes.code_editor.db.session.commit")
+    mocker.patch("routes.code_editor.os.makedirs")
+    mocker.patch("builtins.open", mocker.mock_open())
+    mock_save_final_draft = mocker.patch("routes.code_editor._save_final_draft")
+
+    files = [
+        {"path": "Fraction.java", "content": "class Fraction {}"},
+        {"path": "FractionCalculator.java", "content": "class FractionCalculator {}"},
+    ]
+    resp = client.post("/submit_code", json={"student_id": "stu-1", "assignment_id": "asgn-1", "files": files})
+
+    assert resp.status_code == 200
+    saved = mock_add.call_args.args[0]
+    assert saved.file_name == "submission.zip"
+    with zipfile.ZipFile(io.BytesIO(saved.student_code_file)) as zf:
+        assert sorted(zf.namelist()) == ["Fraction.java", "FractionCalculator.java"]
+    assert mock_save_final_draft.call_args.args[2] == files
+
+
+def test_submit_code_rejects_missing_required_file(client, mocker):
+    mocker.patch("routes.code_editor._verify_student")
+    mocker.patch("routes.code_editor._verify_enrollment")
+    _submit_queries(mocker, _open_editor_assignment(mocker, ["Fraction.java", "FractionCalculator.java"]))
+    mock_add = mocker.patch("routes.code_editor.db.session.add")
+
+    resp = client.post("/submit_code", json={
+        "student_id": "stu-1",
+        "assignment_id": "asgn-1",
+        "files": [{"path": "Fraction.java", "content": "class Fraction {}"}, {"path": "Main.java", "content": ""}],
+    })
+
+    assert resp.status_code == 400
+    assert "FractionCalculator.java" in resp.get_json()["message"]
+    mock_add.assert_not_called()
+
+
+def _run_queries(mocker, assignment):
+    mock_query = mocker.patch("routes.code_editor.db.session.query")
+    mock_query.return_value.filter_by.return_value.first.side_effect = [assignment, None]
+
+
+def test_run_code_runs_the_entry_point_with_all_files(client, mocker):
+    mocker.patch("routes.code_editor._verify_student")
+    mocker.patch("routes.code_editor._check_run_code_rate_limit")
+    mocker.patch("routes.code_editor._verify_enrollment")
+    _run_queries(mocker, _open_editor_assignment(mocker))
+    direct_run = mocker.patch("routes.code_editor._run_code_in_container", return_value=("3\n", "", 0))
+
+    files = [{"path": "main.py", "content": "from helper import X; print(X)"}, {"path": "helper.py", "content": "X = 3"}]
+    resp = client.post("/run_code", json={
+        "student_id": "stu-1", "assignment_id": "asgn-1", "files": files, "entry_point": "main.py",
+    })
+
+    assert resp.status_code == 200
+    image, sent_files, command, _timeout, _language = direct_run.call_args.args
+    assert sent_files == files
+    assert command == ["python", "main.py"]
+    assert resp.get_json()["output"].startswith("3")
+
+
+def test_run_code_unknown_entry_point_falls_back_to_main_file(client, mocker):
+    mocker.patch("routes.code_editor._verify_student")
+    mocker.patch("routes.code_editor._check_run_code_rate_limit")
+    mocker.patch("routes.code_editor._verify_enrollment")
+    _run_queries(mocker, _open_editor_assignment(mocker, ["calculator.py"]))
+    direct_run = mocker.patch("routes.code_editor._run_code_in_container", return_value=("", "", 0))
+
+    resp = client.post("/run_code", json={
+        "student_id": "stu-1",
+        "assignment_id": "asgn-1",
+        "files": [{"path": "helper.py", "content": ""}, {"path": "calculator.py", "content": ""}],
+        "entry_point": "../nope.py",
+    })
+
+    assert resp.status_code == 200
+    assert direct_run.call_args.args[2] == ["python", "calculator.py"]
+
+
+def test_run_code_sends_workspace_to_autograder(client, mocker):
+    mocker.patch("routes.code_editor._verify_student")
+    mocker.patch("routes.code_editor._check_run_code_rate_limit")
+    mocker.patch("routes.code_editor._verify_enrollment")
+    assignment = _open_editor_assignment(mocker)
+    assignment.autograder_image_name = "autograder-x"
+    _run_queries(mocker, assignment)
+    mocker.patch("routes.code_editor._run_code_in_container", return_value=("", "", 0))
+    autograder = mocker.patch("routes.code_editor._run_autograder_in_container", return_value={"score": 4, "tests": []})
+
+    files = [{"path": "a.py", "content": ""}, {"path": "b.py", "content": ""}]
+    resp = client.post("/run_code", json={"student_id": "stu-1", "assignment_id": "asgn-1", "files": files})
+
+    assert resp.status_code == 200
+    assert autograder.call_args.args[1] == files
+    assert resp.get_json()["score"] == 4
+
+
+def test_ai_chat_sends_every_file_to_the_model(client, mocker):
+    mocker.patch("routes.code_editor._verify_student", return_value=mocker.Mock(coding_insights=""))
+    mocker.patch("routes.code_editor._verify_enrollment")
+    mocker.patch(
+        "routes.code_editor.check_feedback_limits",
+        return_value={"allowed": True, "remaining": None, "wait_seconds": 0, "message": ""},
+    )
+    mocker.patch("routes.code_editor.get_chat_history", return_value=[])
+    mocker.patch("routes.code_editor.get_recent_submission_history_text", return_value="")
+    assignment = mocker.Mock(ai_feedback_enabled=True, course_id="course-1")
+    mock_query = mocker.patch("routes.code_editor.db.session.query")
+    mock_query.return_value.filter_by.return_value.first.side_effect = [assignment, mocker.Mock()]
+
+    class Stop(Exception):
+        pass
+
+    context = mocker.patch("routes.code_editor.build_allowed_feedback_context", side_effect=Stop)
+
+    with pytest.raises(Stop):
+        client.post("/ai_chat", json={
+            "student_id": "stu-1",
+            "assignment_id": "asgn-1",
+            "message": "why?",
+            "files": [{"path": "main.py", "content": "import helper"}, {"path": "helper.py", "content": "X = 1"}],
+        })
+
+    code_text = context.call_args.kwargs["code_text"]
+    assert "File: main.py\n```\nimport helper\n```" in code_text
+    assert "File: helper.py\n```\nX = 1\n```" in code_text
+
+
+# ---------------------------------------------------------------------------
+# Assignment language: Java runs in the editor
+# ---------------------------------------------------------------------------
+
+JAVA_MAIN = "public class Main {\n    public static void main(String[] args) {\n        System.out.println(Helper.greet());\n    }\n}\n"
+JAVA_HELPER = "public class Helper {\n    static String greet() { return \"hi\"; }\n}\n"
+
+
+def _java_run(client, mocker, autograder_image=""):
+    mocker.patch("routes.code_editor._verify_student")
+    mocker.patch("routes.code_editor._check_run_code_rate_limit")
+    mocker.patch("routes.code_editor._verify_enrollment")
+    assignment = _open_editor_assignment(mocker)
+    assignment.language = "java"
+    assignment.autograder_image_name = autograder_image
+    _run_queries(mocker, assignment)
+    direct_run = mocker.patch("routes.code_editor._run_code_in_container", return_value=("hi\n", "", 0))
+    autograder = mocker.patch("routes.code_editor._run_autograder_in_container", return_value={"tests": []})
+    return direct_run, autograder
+
+
+def test_run_code_java_without_autograder_uses_jdk_image(client, mocker):
+    direct_run, _ = _java_run(client, mocker)
+    files = [{"path": "Main.java", "content": JAVA_MAIN}, {"path": "Helper.java", "content": JAVA_HELPER}]
+
+    resp = client.post("/run_code", json={
+        "student_id": "stu-1", "assignment_id": "asgn-1", "files": files, "entry_point": "Main.java",
+    })
+
+    assert resp.status_code == 200
+    image, sent_files, command, timeout, language = direct_run.call_args.args
+    assert image == "eclipse-temurin:17-jdk"
+    assert sent_files == files
+    assert command[:2] == ["sh", "-c"] and command[2].endswith("java -cp /tmp/out Main")
+    assert language == "java"
+    assert timeout == 30 + 5
+    assert resp.get_json()["output"].startswith("hi")
+
+
+def test_run_code_java_with_autograder_runs_in_its_image_with_java_limits(client, mocker):
+    direct_run, autograder = _java_run(client, mocker, autograder_image="autograder-a4")
+    files = [{"path": "Main.java", "content": JAVA_MAIN}, {"path": "Helper.java", "content": JAVA_HELPER}]
+
+    client.post("/run_code", json={"student_id": "stu-1", "assignment_id": "asgn-1", "files": files, "entry_point": "Main.java"})
+
+    assert direct_run.call_args.args[0] == "autograder-a4"
+    assert autograder.call_args.args[4] == "java"
+
+
+def test_run_code_java_class_without_main_shows_tests_only(client, mocker):
+    direct_run, _ = _java_run(client, mocker, autograder_image="autograder-a4")
+
+    resp = client.post("/run_code", json={
+        "student_id": "stu-1",
+        "assignment_id": "asgn-1",
+        "files": [{"path": "Helper.java", "content": JAVA_HELPER}],
+        "entry_point": "Helper.java",
+    })
+
+    direct_run.assert_not_called()
+    assert "Helper.java has no main method" in resp.get_json()["output"]

@@ -1,0 +1,22 @@
+A5: Descriptive statistics (Jupyter notebook)
+
+Open stats_TEMPLATE.ipynb in Jupyter (or JupyterLab, VS Code, or Google
+Colab), save it as stats.ipynb, and fill in the four functions:
+
+  mean(xs)      the average of a non-empty list
+  median(xs)    the middle value of the sorted list, or the average of the
+                two middle values; do not change the list you are given
+  variance(xs)  the population variance (mean squared distance from the mean)
+  mode(xs)      the most common value; on a tie, the smallest
+
+Do not import statistics or numpy.
+
+Before submitting, choose Kernel > Restart & Run All and check that every
+cell runs. Upload stats.ipynb.
+
+Grading (20 points):
+  2  the notebook runs from top to bottom without errors
+  4  mean
+  5  median
+  5  variance
+  4  mode
