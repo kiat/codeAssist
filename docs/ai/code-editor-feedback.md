@@ -69,7 +69,7 @@ How a workspace is stored and graded (the same rules as file upload):
 - One file at the top level is stored and graded under its own name, as before.
 - Several files (or one inside a folder) are stored as `submission.zip`.
 - Grading a `.zip` copies the zip **and** its extracted files into `/autograder/submission/`, like Gradescope. So an autograder that does `cp /autograder/submission/calculator.py ...` works whether the student sent one file, several, or a zip.
-- **Submit** fails with a 400 that names any missing required file.
+- **Submit** fails with a 400 that names any missing required file. Required files must be at the top level: `src/calculator.py` does not count for `calculator.py`, since the autograder looks in `/autograder/submission/` itself, and the error says where the file was found.
 
 ## How the Run Button Works
 
@@ -126,12 +126,14 @@ An assignment can have the code editor enabled with no autograder — students c
 | `id` | UUID | Primary key |
 | `student_id` | UUID (FK → users) | Owner |
 | `assignment_id` | UUID (FK → assignments) | Assignment |
-| `files` | JSON | The whole workspace, `[{path, content}]`. Null for drafts saved before multi-file support |
-| `content` | TEXT | The main file's content (the first required file, else the first file), for older clients |
+| `files` | JSON | The workspace, `[{path, content}]`, when it has more than one file or a file in a folder. Null for a single top-level file (and for drafts saved before multi-file support) |
+| `content` | TEXT | The file's content when `files` is null, else empty, so each file is stored once. The API always returns `files` |
 | `file_name` | VARCHAR | The main file's path, e.g. `solution.py` |
 | `version_number` | INT | Incrementing per student/assignment |
 | `saved_at` | TIMESTAMP | |
 | `auto_saved` | BOOLEAN | True if auto-save, False if manual/submit snapshot |
+
+Only the newest 10 auto-saves per student and assignment are kept (`KEEP_AUTO_SAVES` in `routes/code_editor.py`). Version history shows manual saves and the newest auto-save, and manual saves and submit snapshots are never deleted.
 
 ## Manual QA Checklist
 

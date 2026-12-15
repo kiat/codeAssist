@@ -686,6 +686,17 @@ def test_upload_submission_missing_file(client):
     assert response.status_code == 400
 
 
+def test_upload_over_max_content_length_is_a_json_413(app, client):
+    app.config["MAX_CONTENT_LENGTH"] = 1024 * 1024
+    response = client.post(
+        "/upload_submission",
+        data={"file": (io.BytesIO(b"x" * (2 * 1024 * 1024)), "big.py")},
+        content_type="multipart/form-data",
+    )
+    assert response.status_code == 413
+    assert response.get_json() == {"message": "Upload is too large (limit 1 MB)"}
+
+
 def _cleanup_submission_dirs(assignment_id):
     """Remove any runs/ and archive/ directories a test created for assignment_id."""
     backend_routes_dir = os.path.dirname(os.path.abspath(submission_module.__file__))
@@ -2538,6 +2549,16 @@ def test_grade_script_resets_workspace_before_the_submission_arrives(app):
     for step in reset_steps[1:]:
         line = next(l for l in lines if l.startswith(step))
         assert line.endswith(f"|| exit {submission_module.GRADE_EXIT_RESET_FAILED}")
+
+
+def test_grade_script_gives_unpacked_submission_to_autograder_user(app):
+    """tar runs as root; without this the autograder can't edit submitted files."""
+    lines = _grade_script_lines()
+    unpack = _line_index(lines, "tar -x")
+    chown = _line_index(lines, "chown -R 65534:65534 /autograder/submission >&2")
+    run = _line_index(lines, "/autograder/source/run_autograder")
+    assert unpack < chown < run
+    assert lines[chown].endswith(f"|| exit {submission_module.GRADE_EXIT_COPY_FAILED}")
 
 
 def test_grade_script_runs_autograder_as_unprivileged_user_under_time_limit(app):

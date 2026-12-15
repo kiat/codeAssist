@@ -33,11 +33,13 @@ test("languageForPath", () => {
   expect(languageForPath("notes")).toBe("plaintext");
 });
 
-test("ensureRequiredFiles adds missing required names, matching nested files by base name", () => {
-  const files = [{ path: "src/Fraction.java", content: "x" }];
+test("ensureRequiredFiles adds missing required names at the top level", () => {
+  // A copy in a folder doesn't count: the autograder looks at the top level.
+  const files = [{ path: "src/Fraction.java", content: "x" }, { path: "Main.java", content: "y" }];
   expect(ensureRequiredFiles(files, ["Fraction.java", "Main.java"])).toEqual([
     { path: "src/Fraction.java", content: "x" },
-    { path: "Main.java", content: "" },
+    { path: "Main.java", content: "y" },
+    { path: "Fraction.java", content: "" },
   ]);
   expect(ensureRequiredFiles(files, [])).toBe(files);
 });

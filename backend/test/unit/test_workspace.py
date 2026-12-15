@@ -9,6 +9,7 @@ from util.errors import BadRequestError
 from util.workspace import (
     MAX_FILE_SIZE,
     MAX_FILES,
+    MAX_TOTAL_SIZE,
     MULTI_FILE_NAME,
     format_files_for_prompt,
     missing_required_files,
@@ -16,6 +17,8 @@ from util.workspace import (
     normalize_starter_files,
     pack_zip,
     primary_file,
+    read_uploads,
+    require_files_present,
     source_files,
     starter_workspace,
     stored_submission,
@@ -84,9 +87,57 @@ def test_validate_files_enforces_total_size():
         validate_files(files)
 
 
-def test_missing_required_files_matches_paths_or_base_names():
+def test_missing_required_files_requires_top_level_paths():
     files = [{"path": "src/Fraction.java", "content": ""}, {"path": "Main.java", "content": ""}]
-    assert missing_required_files(files, ["Fraction.java", "Main.java", "Other.java"]) == ["Other.java"]
+    assert missing_required_files(files, ["Fraction.java", "Main.java", "Other.java"]) == ["Fraction.java", "Other.java"]
+    assert missing_required_files(files, ["src/Fraction.java"]) == []
+
+
+def test_require_files_present_says_when_a_required_file_is_in_a_folder():
+    files = [{"path": "src/calculator.py", "content": ""}]
+    with pytest.raises(BadRequestError) as exc:
+        require_files_present(files, ["calculator.py"])
+    assert "calculator.py (found src/calculator.py)" in str(exc.value)
+    assert "top level" in str(exc.value)
+
+
+class _Upload:
+    """A werkzeug FileStorage stand-in that records how much was read."""
+
+    def __init__(self, filename, data):
+        self.filename = filename
+        self.stream = io.BytesIO(data)
+
+    @property
+    def bytes_read(self):
+        return self.stream.tell()
+
+
+def test_read_uploads_keeps_base_names():
+    uploads = [_Upload("folder/a.py", b"a"), _Upload("dir\\b.py", b"b")]
+    assert read_uploads(uploads) == [{"path": "a.py", "content": b"a"}, {"path": "b.py", "content": b"b"}]
+
+
+def test_read_uploads_checks_count_before_reading():
+    uploads = [_Upload(f"f{i}.py", b"x") for i in range(MAX_FILES + 1)]
+    with pytest.raises(BadRequestError):
+        read_uploads(uploads)
+    assert all(u.bytes_read == 0 for u in uploads)
+
+
+def test_read_uploads_stops_at_the_file_size_limit():
+    big = _Upload("big.py", b"x" * (MAX_FILE_SIZE * 3))
+    with pytest.raises(BadRequestError, match="big.py"):
+        read_uploads([big])
+    assert big.bytes_read == MAX_FILE_SIZE + 1
+
+
+def test_read_uploads_stops_at_the_total_size_limit():
+    count = MAX_TOTAL_SIZE // MAX_FILE_SIZE + 2
+    uploads = [_Upload(f"f{i}.py", b"x" * MAX_FILE_SIZE) for i in range(count)]
+    with pytest.raises(BadRequestError, match="in total"):
+        read_uploads(uploads)
+    assert uploads[-1].bytes_read == 0
 
 
 def test_primary_file_prefers_required_name():

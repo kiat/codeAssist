@@ -79,11 +79,14 @@ export function validateNewPath(path, files, ignorePath = null) {
   return null;
 }
 
-/** Adds an empty file for each required name the workspace is missing. */
+/**
+ * Adds an empty file for each required name the workspace is missing. Required
+ * files must be at the top level (the autograder looks there), so a copy in a
+ * folder doesn't count.
+ */
 export function ensureRequiredFiles(files, required = []) {
   const present = new Set(files.map((f) => f.path));
-  const names = new Set(files.map((f) => baseName(f.path)));
-  const missing = required.filter((name) => !present.has(name) && !names.has(name));
+  const missing = required.filter((name) => !present.has(name));
   return missing.length ? [...files, ...missing.map((path) => ({ path, content: "" }))] : files;
 }
 

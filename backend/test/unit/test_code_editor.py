@@ -1310,9 +1310,9 @@ def test_save_code_draft_stores_whole_workspace(client, mocker):
     assert resp.status_code == 201
     draft = mock_add.call_args.args[0]
     assert draft.files == files
-    # The legacy single-file fields hold the required file.
+    # Each file is stored once: file_name names the main file, content stays empty.
     assert draft.file_name == "calculator.py"
-    assert draft.content == "from helpers.util import X"
+    assert draft.content == ""
     assert resp.get_json()["files"] == files
 
 
@@ -1344,7 +1344,57 @@ def test_save_code_draft_single_file_takes_required_name(client, mocker):
     })
 
     assert resp.status_code == 201
-    assert mock_add.call_args.args[0].files == [{"path": "calculator.py", "content": "x"}]
+    draft = mock_add.call_args.args[0]
+    # One top-level file uses the original columns only.
+    assert (draft.file_name, draft.content, draft.files) == ("calculator.py", "x", None)
+    assert resp.get_json()["files"] == [{"path": "calculator.py", "content": "x"}]
+
+
+STUDENT_1 = "5f0c2b1e-8d3a-4c6b-9e7f-1a2b3c4d5e6f"
+STUDENT_2 = "6a1d3c2f-9e4b-4d7c-8f0a-2b3c4d5e6f7a"
+ASSIGNMENT = "7b2e4d3a-af5c-4e8d-9a1b-3c4d5e6f7a8b"
+
+
+def _add_draft(version, auto_saved, student_id=STUDENT_1, assignment_id=ASSIGNMENT):
+    from datetime import datetime, timezone
+    import uuid
+
+    db.session.add(CodeDraft(
+        id=str(uuid.uuid4()), student_id=student_id, assignment_id=assignment_id,
+        content=f"v{version}", file_name="a.py", version_number=version,
+        saved_at=datetime.now(timezone.utc), auto_saved=auto_saved,
+    ))
+
+
+def test_auto_saves_keep_only_the_newest_and_every_manual_save(app):
+    from routes.code_editor import KEEP_AUTO_SAVES, _create_draft
+
+    for version in range(1, 15):
+        _add_draft(version, auto_saved=version % 5 != 0)  # versions 5 and 10 are manual saves
+    _add_draft(1, auto_saved=True, student_id=STUDENT_2)  # another student's draft is left alone
+    db.session.commit()
+
+    _create_draft(STUDENT_1, ASSIGNMENT, [{"path": "a.py", "content": "new"}], [], auto_saved=True)
+
+    rows = db.session.query(CodeDraft).filter_by(student_id=STUDENT_1).all()
+    auto = sorted(d.version_number for d in rows if d.auto_saved)
+    manual = sorted(d.version_number for d in rows if not d.auto_saved)
+    assert len(auto) == KEEP_AUTO_SAVES
+    assert auto[-1] == 15
+    assert manual == [5, 10]
+    assert db.session.query(CodeDraft).filter_by(student_id=STUDENT_2).count() == 1
+
+
+def test_manual_saves_are_never_pruned(app):
+    from routes.code_editor import KEEP_AUTO_SAVES, _create_draft
+
+    for version in range(1, KEEP_AUTO_SAVES + 5):
+        _add_draft(version, auto_saved=False)
+    db.session.commit()
+
+    _create_draft(STUDENT_1, ASSIGNMENT, [{"path": "a.py", "content": "new"}], [], auto_saved=False)
+
+    assert db.session.query(CodeDraft).filter_by(student_id=STUDENT_1).count() == KEEP_AUTO_SAVES + 5
 
 
 def test_get_latest_draft_adds_files_for_old_drafts(client, mocker):
@@ -1413,6 +1463,24 @@ def test_submit_code_rejects_missing_required_file(client, mocker):
 
     assert resp.status_code == 400
     assert "FractionCalculator.java" in resp.get_json()["message"]
+    mock_add.assert_not_called()
+
+
+def test_submit_code_rejects_required_file_in_a_folder(client, mocker):
+    """The autograder looks for required files at the top level."""
+    mocker.patch("routes.code_editor._verify_student")
+    mocker.patch("routes.code_editor._verify_enrollment")
+    _submit_queries(mocker, _open_editor_assignment(mocker, ["calculator.py", "helpers.py"]))
+    mock_add = mocker.patch("routes.code_editor.db.session.add")
+
+    resp = client.post("/submit_code", json={
+        "student_id": "stu-1",
+        "assignment_id": "asgn-1",
+        "files": [{"path": "src/calculator.py", "content": "x = 1"}, {"path": "helpers.py", "content": ""}],
+    })
+
+    assert resp.status_code == 400
+    assert "calculator.py (found src/calculator.py)" in resp.get_json()["message"]
     mock_add.assert_not_called()
 
 

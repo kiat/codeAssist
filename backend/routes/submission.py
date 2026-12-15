@@ -22,6 +22,7 @@ from util.auth import get_user_course_role, require_authenticated, require_cours
 from util.csv_utils import csv_safe_cell
 from util.submission_files import required_submission_files
 from util.workspace import (
+    read_uploads,
     require_files_present,
     source_files,
     stored_submission,
@@ -403,6 +404,9 @@ find /autograder/submission /autograder/results -mindepth 1 -delete >&2 || exit 
 chown -R {AUTOGRADER_USER} /autograder/source /autograder/submission /autograder/results >&2 || exit {GRADE_EXIT_RESET_FAILED}
 
 tar -x --no-same-owner -C /autograder/submission -f - >&2 || exit {GRADE_EXIT_COPY_FAILED}
+# tar runs as root, so hand the extracted files to the autograder user, the
+# same as the other grading paths (util/sandbox.py).
+chown -R {AUTOGRADER_USER} /autograder/submission >&2 || exit {GRADE_EXIT_COPY_FAILED}
 : > {AUTOGRADER_LOG_PATH} && chmod 600 {AUTOGRADER_LOG_PATH} || exit {GRADE_EXIT_RESET_FAILED}
 
 start=$(date +%s)
@@ -716,11 +720,7 @@ def stage_upload(submissions_dir, uploads, assignment):
     '''
     required_files = required_submission_files(assignment)
     if len(uploads) > 1:
-        # Only the base name: browsers may send a folder path for a folder upload.
-        files = validate_files([
-            {"path": os.path.basename(upload.filename.replace("\\", "/")), "content": upload.read()}
-            for upload in uploads
-        ])
+        files = validate_files(read_uploads(uploads))
         require_files_present(files, required_files)
         filename, data = stored_submission(files)
         os.makedirs(submissions_dir, exist_ok=True)

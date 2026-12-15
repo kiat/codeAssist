@@ -118,17 +118,52 @@ def validate_files(files):
     return normalized
 
 
+def read_uploads(uploads):
+    """[{path, content}] from uploaded files, checking the limits while reading.
+
+    The count is checked before anything is read, and no file is read past
+    the size limit, so an oversized upload never ends up in memory. Paths are
+    only the base name (browsers may send a folder path); validate_files still
+    checks them.
+    """
+    if len(uploads) > MAX_FILES:
+        raise BadRequestError(f"At most {MAX_FILES} files are allowed")
+    files = []
+    total = 0
+    for upload in uploads:
+        path = posixpath.basename((upload.filename or "").replace("\\", "/"))
+        data = upload.stream.read(MAX_FILE_SIZE + 1)
+        if len(data) > MAX_FILE_SIZE:
+            raise BadRequestError(f"{path} is larger than {MAX_FILE_SIZE // 1000} KB")
+        total += len(data)
+        if total > MAX_TOTAL_SIZE:
+            raise BadRequestError(f"Files are larger than {MAX_TOTAL_SIZE // 1000} KB in total")
+        files.append({"path": path, "content": data})
+    return files
+
+
 def missing_required_files(files, required):
-    """Required names with no file of that path (or base name, for a nested file)."""
+    """Required names with no file at exactly that path.
+
+    The autograder looks for required files at the top of
+    /autograder/submission, so src/calc.py does not count for calc.py.
+    """
     paths = {f["path"] for f in files}
-    names = {posixpath.basename(p) for p in paths}
-    return [name for name in (required or []) if name not in paths and name not in names]
+    return [name for name in (required or []) if name not in paths]
 
 
 def require_files_present(files, required):
     missing = missing_required_files(files, required)
-    if missing:
-        raise BadRequestError("Missing required file(s): " + ", ".join(missing))
+    if not missing:
+        return
+    nested = {}
+    for f in files:
+        nested.setdefault(posixpath.basename(f["path"]), f["path"])
+    in_folders = [f"{name} (found {nested[name]})" for name in missing if name in nested]
+    message = "Missing required file(s): " + ", ".join(missing)
+    if in_folders:
+        message += ". Required files must be at the top level, not in a folder: " + ", ".join(in_folders)
+    raise BadRequestError(message)
 
 
 def primary_file(files, required=None):

@@ -17,6 +17,9 @@ from util.autograder_images import autograder_dockerfile  # noqa: E402
 from util.workspace import stored_submission  # noqa: E402
 
 RUN_AUTOGRADER = r"""#!/usr/bin/env bash
+# Some autograders edit submitted files in place, so every grading path must
+# leave them writable by the autograder user.
+echo "# checked" >> /autograder/submission/helpers/mathutil.py || exit 1
 cp -r /autograder/submission/. /autograder/source/student/
 cd /autograder/source/student
 python3 - <<'PY'

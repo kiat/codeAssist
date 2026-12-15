@@ -77,6 +77,8 @@ Example Output:
 
 <p>If the assignment has exactly one required file name (<code>submission_files</code>), the upload is saved under that name when its extension matches (for example <code>my_calc.py</code> becomes <code>calculator.py</code>), and rejected with 400 "This assignment requires a file named calculator.py" otherwise. With several required names (a zip), the upload keeps its own name.</p>
 
+<p>Several files can be sent as repeated <code>files</code> parts. They are stored and graded as one <code>submission.zip</code>, and every required file must be among them (400 otherwise). Files over 200 KB, over 1 MB in total, or more than 100 files are rejected with 400 before the rest is read. Any request over <code>MAX_CONTENT_LENGTH</code> (50 MB by default, set with <code>MAX_UPLOAD_MB</code>) gets 413 <code>{"message": "Upload is too large (limit 50 MB)"}</code>.</p>
+
 Example Input:
 
     {

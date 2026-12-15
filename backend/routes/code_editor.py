@@ -217,33 +217,63 @@ def save_code_draft():
         raise BadRequestError("Code editor is not enabled for this assignment.")
 
     files = _editor_files(data, assignment)
-    main_file = primary_file(files, required_submission_files(assignment))
+    draft = _create_draft(student_id, assignment_id, files, required_submission_files(assignment), auto_saved)
+    return jsonify(_draft_dump(draft)), 201
 
-    # Find the latest version number for this student/assignment
+
+# Auto-saves kept per student and assignment. Version history only shows the
+# newest one (plus every manual save), so older ones are deleted.
+KEEP_AUTO_SAVES = 10
+
+
+def _create_draft(student_id, assignment_id, files, required_files, auto_saved):
+    """Store a new draft version, keeping each file only once.
+
+    A single top-level file uses the original content/file_name columns, as
+    before multi-file support. A larger workspace is stored in `files` only;
+    file_name still names its main file. _draft_dump gives both shapes `files`.
+    """
+    main_file = primary_file(files, required_files)
+    single = len(files) == 1 and "/" not in files[0]["path"]
+
     latest = (
         db.session.query(CodeDraft)
         .filter_by(student_id=student_id, assignment_id=assignment_id)
         .order_by(CodeDraft.version_number.desc())
         .first()
     )
-    version_number = (latest.version_number + 1) if latest else 1
-
     draft = CodeDraft(
         id=str(uuid.uuid4()),
         student_id=student_id,
         assignment_id=assignment_id,
-        content=main_file["content"],
+        content=main_file["content"] if single else "",
         file_name=main_file["path"],
-        files=files,
-        version_number=version_number,
+        files=None if single else files,
+        version_number=(latest.version_number + 1) if latest else 1,
         saved_at=datetime.now(timezone.utc),
         auto_saved=auto_saved,
     )
-
     db.session.add(draft)
+    if auto_saved:
+        db.session.flush()
+        _prune_auto_saves(student_id, assignment_id)
     db.session.commit()
+    return draft
 
-    return jsonify(_draft_dump(draft)), 201
+
+def _prune_auto_saves(student_id, assignment_id):
+    """Delete all but the newest KEEP_AUTO_SAVES auto-saves. Manual saves stay."""
+    old_ids = [
+        row[0] for row in (
+            db.session.query(CodeDraft.id)
+            .filter_by(student_id=student_id, assignment_id=assignment_id, auto_saved=True)
+            .order_by(CodeDraft.version_number.desc())
+            .offset(KEEP_AUTO_SAVES)
+            .all()
+        )
+    ]
+    if old_ids:
+        db.session.query(CodeDraft).filter(CodeDraft.id.in_(old_ids)).delete(synchronize_session=False)
 
 
 @code_editor.route('/get_code_drafts', methods=["GET"])
@@ -591,28 +621,7 @@ def submit_code():
 
 def _save_final_draft(student_id, assignment_id, files, required_files=None):
     """Save a non-auto-saved draft snapshot when the student explicitly submits."""
-    main_file = primary_file(files, required_files)
-    latest = (
-        db.session.query(CodeDraft)
-        .filter_by(student_id=student_id, assignment_id=assignment_id)
-        .order_by(CodeDraft.version_number.desc())
-        .first()
-    )
-    version_number = (latest.version_number + 1) if latest else 1
-
-    draft = CodeDraft(
-        id=str(uuid.uuid4()),
-        student_id=student_id,
-        assignment_id=assignment_id,
-        content=main_file["content"],
-        file_name=main_file["path"],
-        files=files,
-        version_number=version_number,
-        saved_at=datetime.now(timezone.utc),
-        auto_saved=False,
-    )
-    db.session.add(draft)
-    db.session.commit()
+    _create_draft(student_id, assignment_id, files, required_files, auto_saved=False)
 
 
 # Default Python image used when no autograder is configured
