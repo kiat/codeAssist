@@ -1,7 +1,8 @@
 FROM alpine:latest
 
-# Install Python, pip, and Docker
-RUN apk add --no-cache python3 py3-pip docker
+# Install Python, pip, and Docker. tzdata is needed by the Celery worker and
+# beat, which look up the UTC time zone at startup (alpine has no zone data).
+RUN apk add --no-cache python3 py3-pip docker tzdata
 
 # Set the working directory in the container
 WORKDIR /usr/src/app
