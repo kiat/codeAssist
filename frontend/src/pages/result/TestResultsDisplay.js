@@ -6,6 +6,9 @@ import { useRef } from "react";
 
 import "antd/dist/antd.css";
 import StudentInfoPanel from "./StudentInfoPanel";
+import NotebookView from "../../components/NotebookView";
+
+const isNotebook = (path) => /\.ipynb$/i.test(path || "");
 
 const { Panel } = Collapse;
 
@@ -419,18 +422,38 @@ const TestResultsDisplay = ({ viewMode, studentId, assignmentName, studentName, 
     </div>
   );
 
+  // Each file of a multi-file submission (from get_submission_details).
+  const sourceFiles = Array.isArray(data?.source_files) ? data.source_files : [];
+  const multiFile = sourceFiles.length > 1;
+
+  const displaySourceFile = (file) => (
+    <Panel header={file.path} key={`file:${file.path}`}>
+      {file.content === null || file.content === undefined ? (
+        <Alert type="info" showIcon message="This file is not text, so it cannot be shown here." />
+      ) : isNotebook(file.path) ? (
+        <NotebookView source={file.content} />
+      ) : (
+        <pre data-testid={`source-${file.path}`} style={styles.sourceFile}>
+          {file.content}
+        </pre>
+      )}
+    </Panel>
+  );
+
   const displayCode = () => (
     <div>
       <h2>Submitted Code with Annotations</h2>
       <Collapse accordion>
-        <Panel header={studentFileName} key="1">
-          {displayCodeWithAnnotations()}
+        <Panel header={multiFile ? `All ${sourceFiles.length} files (with AI annotations)` : studentFileName} key="1">
+          {/* A notebook is shown as cells; AI line annotations refer to its cells, not JSON lines. */}
+          {!multiFile && isNotebook(studentFileName) ? <NotebookView source={studentCode} /> : displayCodeWithAnnotations()}
           {renderAiFeedbackSummary()}
           {/* <pre style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>{studentCode}</pre> */}
           <Button onClick={downloadFile} type="primary" style={{ marginTop: "10px" }}>
             Download
           </Button>
         </Panel>
+        {multiFile && sourceFiles.map(displaySourceFile)}
       </Collapse>
     </div>
   );
@@ -472,3 +495,19 @@ const TestResultsDisplay = ({ viewMode, studentId, assignmentName, studentName, 
 };
 
 export default TestResultsDisplay;
+
+const styles = {
+  sourceFile: {
+    // width 0 + minWidth 100%: fill the column, but don't let long lines
+    // widen the page (they scroll inside the box instead).
+    width: 0,
+    minWidth: "100%",
+    maxHeight: 400,
+    overflow: "auto",
+    border: "1px solid #ccc",
+    padding: 10,
+    margin: 0,
+    fontSize: 12,
+    whiteSpace: "pre",
+  },
+};

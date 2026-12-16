@@ -20,105 +20,23 @@ jest.mock('axios', () => {
   return mockAxios;
 });
 
-const mockCodemirrorExtension = [];
-const mockCodemirrorFacet = { of: jest.fn((value) => value) };
-const mockCodemirrorFunction = jest.fn(() => mockCodemirrorExtension);
-
-jest.mock('@codemirror/view', () => {
-  class MockEditorView {
-    constructor({ state, parent } = {}) {
-      this.state = state;
-      this.parent = parent;
-      this.dispatch = jest.fn();
-      this.destroy = jest.fn();
-      this.focus = jest.fn();
-    }
-  }
-
-  MockEditorView.theme = jest.fn(() => mockCodemirrorExtension);
-  MockEditorView.updateListener = mockCodemirrorFacet;
-  MockEditorView.editable = mockCodemirrorFacet;
-  MockEditorView.lineWrapping = mockCodemirrorExtension;
-
-  return {
-    EditorView: MockEditorView,
-    keymap: mockCodemirrorFacet,
-    lineNumbers: mockCodemirrorFunction,
-    highlightActiveLineGutter: mockCodemirrorFunction,
-    highlightSpecialChars: mockCodemirrorFunction,
-    drawSelection: mockCodemirrorFunction,
-    dropCursor: mockCodemirrorFunction,
-    highlightActiveLine: mockCodemirrorFunction,
-  };
+// Monaco needs a real browser (workers, canvas measurements), so tests use a
+// textarea with the same value/onChange contract as @monaco-editor/react.
+jest.mock('@monaco-editor/react', () => {
+  const React = require('react');
+  const MockEditor = ({ value, onChange, path, language, options }) =>
+    React.createElement('textarea', {
+      'data-testid': 'monaco-editor',
+      'data-path': path,
+      'data-language': language,
+      'aria-label': `Editor for ${path}`,
+      readOnly: !!options?.readOnly,
+      value: value ?? '',
+      onChange: (e) => onChange && onChange(e.target.value),
+    });
+  return { __esModule: true, default: MockEditor, Editor: MockEditor, loader: { config: () => {} } };
 });
-
-jest.mock('@codemirror/state', () => {
-  class MockCompartment {
-    of(value) {
-      return value;
-    }
-
-    reconfigure(value) {
-      return value;
-    }
-  }
-
-  return {
-    EditorState: {
-      create: jest.fn((config) => ({
-        ...config,
-        doc: {
-          toString: () => config?.doc || '',
-          lines: String(config?.doc || '').split('\n').length,
-        },
-        selection: {
-          main: {
-            head: 0,
-          },
-        },
-      })),
-      allowMultipleSelections: mockCodemirrorFacet,
-      readOnly: mockCodemirrorFacet,
-    },
-    Compartment: MockCompartment,
-  };
-});
-
-jest.mock('@codemirror/lang-python', () => ({
-  python: mockCodemirrorFunction,
-}));
-
-jest.mock('@codemirror/commands', () => ({
-  defaultKeymap: [],
-  history: mockCodemirrorFunction,
-  historyKeymap: [],
-  indentWithTab: {},
-}));
-
-jest.mock('@codemirror/language', () => ({
-  bracketMatching: mockCodemirrorFunction,
-  indentOnInput: mockCodemirrorFunction,
-  foldGutter: mockCodemirrorFunction,
-  foldKeymap: [],
-  syntaxHighlighting: mockCodemirrorFunction,
-  defaultHighlightStyle: {},
-}));
-
-jest.mock('@codemirror/autocomplete', () => ({
-  closeBrackets: mockCodemirrorFunction,
-  closeBracketsKeymap: [],
-  autocompletion: mockCodemirrorFunction,
-  completionKeymap: [],
-}));
-
-jest.mock('@codemirror/search', () => ({
-  searchKeymap: [],
-  highlightSelectionMatches: mockCodemirrorFunction,
-}));
-
-jest.mock('@codemirror/lint', () => ({
-  lintKeymap: [],
-}));
+jest.mock('./components/workspace/monacoSetup', () => ({ __esModule: true, default: {} }));
 
 // Ant Design uses window.matchMedia for responsive grid — jsdom doesn't implement it.
 // Uses plain functions (not jest.fn) so CRA's resetMocks:true doesn't clear the implementation.

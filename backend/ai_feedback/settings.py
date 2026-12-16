@@ -92,7 +92,7 @@ DEFAULT_AI_FEEDBACK_PROMPTS = [
         "id": "check_code_syntax",
         "title": "Check code syntax",
         "prompt": (
-            "Review the student's code for syntax errors, Python best practices, "
+            "Review the student's code for syntax errors, best practices for its programming language, "
             "and language-specific issues. Point out problematic patterns and suggest "
             "what to fix without rewriting the code."
         ),
@@ -680,6 +680,13 @@ def build_allowed_feedback_context(
     )
     context = {}
 
+    language = getattr(assignment, "language", None)
+    if isinstance(language, str) and language:
+        from util.languages import LANGUAGE_LABELS
+
+        if language in LANGUAGE_LABELS:
+            context["programming_language"] = LANGUAGE_LABELS[language]
+
     if allowed_inputs["assignment_description"]:
         description = _assignment_description(assignment)
         if description:
@@ -712,6 +719,7 @@ def render_feedback_context(context):
         return "No instructor-approved assignment or submission context is available."
 
     section_titles = {
+        "programming_language": "Programming language",
         "assignment_description": "Assignment description",
         "student_code": "Student code",
         "test_results": "Autograder results",

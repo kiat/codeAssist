@@ -220,3 +220,78 @@ def test_async_ai_feedback_logs_internal_error_but_saves_safe_feedback(
             "annotations": [],
         }
         assert "provider rejected project test-project" not in updated_submission.ai_feedback
+
+
+def _seed_graded_submission(file_name):
+    """A student, course, assignment with AI feedback on, and one graded submission."""
+    ids = {key: str(uuid.uuid4()) for key in ("student", "instructor", "course", "assignment", "submission")}
+    db.session.add(User(id=ids["student"], password="pw", name="Student", email_address="s@example.com",
+                        sis_user_id="stu-1", role="student"))
+    db.session.add(User(id=ids["instructor"], password="pw", name="Instructor", email_address="i@example.com",
+                        sis_user_id="inst-1", role="instructor"))
+    db.session.add(Course(id=ids["course"], name="CS", instructor_id=ids["instructor"], semester="Fall",
+                          year="2026", entryCode="multi", default_ai_provider="openai",
+                          default_ai_model="gpt-4o-mini", default_feedback_style="balanced",
+                          default_ai_temperature=0.5))
+    db.session.add(Assignment(id=ids["assignment"], name="Multi", description="Several files.",
+                              course_id=ids["course"], ai_feedback_enabled=True, use_course_ai_default=True))
+    db.session.add(Submission(id=ids["submission"], file_name=file_name, submission_number=1,
+                              submitted_at=datetime.now(timezone.utc), student_id=ids["student"],
+                              assignment_id=ids["assignment"], student_code_file=b"", results=b"{}", score=1,
+                              execution_time=0.1, active=True, completed=True))
+    db.session.commit()
+    return ids["submission"]
+
+
+def _capture_feedback_prompt(mocker):
+    captured = {}
+    mocker.patch("ai_feedback.integration.get_provider_credentials", return_value=("api-key", object()))
+
+    def fake_feedback(provider, api_key, client, prompt, *args, **kwargs):
+        captured["prompt"] = prompt
+        return {"insights": ["Overall Summary: ok."], "annotations": []}, ["Overall Summary: ok."]
+
+    mocker.patch("ai_feedback.integration.get_feedback_by_provider", side_effect=fake_feedback)
+    return captured
+
+
+NOTEBOOK = json.dumps({
+    "nbformat": 4, "nbformat_minor": 5, "metadata": {},
+    "cells": [{"cell_type": "code", "metadata": {}, "source": "def mean(xs):\n    return sum(xs) / len(xs)\n",
+               "outputs": [], "execution_count": None}],
+})
+
+
+@pytest.mark.parametrize("files", [
+    # Several files from the upload page (stored flat).
+    [
+        {"path": "Fraction.java", "content": "public class Fraction { int num; }"},
+        {"path": "FractionCalculator.java", "content": "public class FractionCalculator { }"},
+        {"path": "stats.ipynb", "content": NOTEBOOK},
+    ],
+    # An editor workspace with a folder.
+    [
+        {"path": "main.py", "content": "from helpers.mathutil import add"},
+        {"path": "helpers/__init__.py", "content": "# package"},
+        {"path": "helpers/mathutil.py", "content": "def add(a, b):\n    return a + b"},
+    ],
+])
+def test_ai_feedback_gets_every_file_of_a_multi_file_submission(app, tmp_path, mocker, files):
+    """Kia asked on Dec 1: the AI must see all submitted files, not just the main one."""
+    from util.workspace import stored_submission
+
+    file_name, data = stored_submission(files)
+    assert file_name == "submission.zip"
+    path = tmp_path / file_name
+    path.write_bytes(data)
+    submission_id = _seed_graded_submission(file_name)
+    captured = _capture_feedback_prompt(mocker)
+
+    async_get_ai_feedback(app, submission_id, str(path), '{"score": 1}')
+
+    prompt = captured["prompt"]
+    for entry in files:
+        assert f"File: {entry['path']}" in prompt
+        if not entry["path"].endswith(".ipynb"):
+            assert entry["content"] in prompt
+    assert "return sum(xs) / len(xs)" in prompt or "stats.ipynb" not in prompt

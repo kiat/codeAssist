@@ -10,7 +10,7 @@ import service from "../services";
  * Props:
  *   open             – boolean
  *   onCancel         – () => void
- *   onSelectVersion  – (content) => void
+ *   onSelectVersion  – (draft) => void  (the whole draft, files included)
  *   studentId        – string
  *   assignmentId     – string
  */
@@ -50,7 +50,7 @@ export default function VersionHistoryModal({
   }, [open, fetchDrafts]);
 
   const handleSelect = (draft) => {
-    onSelectVersion(draft.content);
+    onSelectVersion(draft);
     onCancel();
   };
 
@@ -126,7 +126,9 @@ export default function VersionHistoryModal({
                     <ClockCircleOutlined style={{ marginRight: 4 }} />
                     {moment(draft.saved_at).format("MMM D, YYYY [at] h:mm:ss A")}
                     <span style={{ marginLeft: 12 }}>
-                      {draft.content ? draft.content.split("\n").length : 0} lines
+                      {Array.isArray(draft.files) && draft.files.length > 1
+                        ? `${draft.files.length} files`
+                        : `${draft.content ? draft.content.split("\n").length : 0} lines`}
                     </span>
                   </span>
                 }

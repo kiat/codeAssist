@@ -137,7 +137,7 @@ export const DEFAULT_AI_FEEDBACK_PROMPTS = [
     id: "check_code_syntax",
     title: "Check code syntax",
     prompt:
-      "Review the student's code for syntax errors, Python best practices, and language-specific issues. Point out problematic patterns and suggest what to fix without rewriting the code.",
+      "Review the student's code for syntax errors, best practices for its programming language, and language-specific issues. Point out problematic patterns and suggest what to fix without rewriting the code.",
     enabled: true,
   },
   {

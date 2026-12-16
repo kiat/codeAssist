@@ -1,0 +1,49 @@
+Assignment 4: Fractions (Java)
+
+In this assignment you will write two Java classes that work together.
+
+1. Fraction.java
+
+A Fraction is an immutable value like 3/4. Every Fraction is stored in
+lowest terms with a positive denominator:
+
+    new Fraction(6, 8)    is 3/4
+    new Fraction(3, -4)   is -3/4
+    new Fraction(10, 5)   is 2/1
+    new Fraction(5)       is 5/1
+
+A zero denominator throws IllegalArgumentException.
+
+Implement getNumerator, getDenominator, add, subtract, multiply and divide.
+Each operation returns a new Fraction in lowest terms; dividing by a zero
+fraction throws ArithmeticException. Also implement equals (1/2 equals 2/4),
+hashCode (consistent with equals) and toString ("3/4", "-3/4", or "2" when
+the denominator is 1).
+
+2. FractionCalculator.java
+
+FractionCalculator uses your Fraction class.
+
+    parse(" -6/8 ")             returns the Fraction -3/4
+    parse("5")                  returns the Fraction 5/1
+    parse("abc")                throws IllegalArgumentException
+    evaluate("1/2 + 1/3")       returns "5/6"
+    evaluate("1/2 / 1/4")       returns "2"
+    evaluate("1/2 / 0")         returns "ERROR"
+
+evaluate takes "a op b" with spaces around the operator, where op is one of
++ - * /. It returns "ERROR" for anything malformed or for division by zero.
+
+Starting point
+
+Fraction_TEMPLATE.java and FractionCalculator_TEMPLATE.java contain every
+method you need. Rename them to Fraction.java and FractionCalculator.java.
+Do not add a package declaration and do not change the method signatures.
+You may add private helper methods, and extra .java files of your own.
+
+Submitting
+
+Upload a .zip containing Fraction.java and FractionCalculator.java (a folder
+inside the zip is fine). The autograder runs 14 tests worth 20 points. If
+your code does not compile, the results show the compiler errors. Each test
+times out after 2 seconds.

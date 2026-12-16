@@ -1293,3 +1293,35 @@ def test_update_assignment_rejects_unsafe_submission_file(client, mocker, login_
     assert resp.status_code == 400
     assert resp.get_json()["message"] == "Invalid file name: ../evil.py. Try evil.py."
     commit.assert_not_called()
+
+
+def test_update_assignment_rejects_unknown_language(client, mocker, login_as):
+    mocker.patch("util.auth.get_user_course_role", return_value="instructor")
+    login_as("instructor1")
+    mock_query = mocker.patch("routes.assignment.db.session.query")
+    mock_query.return_value.filter.return_value.first.return_value = None
+    mock_query.return_value.filter_by.return_value.first.return_value = mocker.Mock(enable_code_editor=True, allow_file_upload=True)
+
+    response = client.put("/update_assignment", json={
+        "assignment_id": "a1", "name": "A4", "course_id": "c1", "language": "cobol",
+    })
+
+    assert response.status_code == 400
+    assert "language" in response.get_json()["message"]
+
+
+def test_update_assignment_sets_language(client, mocker, login_as):
+    mocker.patch("util.auth.get_user_course_role", return_value="instructor")
+    login_as("instructor1")
+    target = mocker.Mock(enable_code_editor=True, allow_file_upload=True)
+    mock_query = mocker.patch("routes.assignment.db.session.query")
+    mock_query.return_value.filter.return_value.first.return_value = None
+    mock_query.return_value.filter_by.return_value.first.return_value = target
+    mocker.patch("routes.assignment.db.session.commit")
+
+    response = client.put("/update_assignment", json={
+        "assignment_id": "a1", "name": "A4", "course_id": "c1", "language": "Java",
+    })
+
+    assert response.status_code == 200
+    assert target.language == "java"

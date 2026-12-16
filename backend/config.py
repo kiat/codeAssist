@@ -51,6 +51,10 @@ class Config:
     SANDBOX_CPUS = float(os.getenv('SANDBOX_CPUS', '1'))
     SANDBOX_PIDS_LIMIT = int(os.getenv('SANDBOX_PIDS_LIMIT', '256'))
 
+    # Largest request body Flask accepts, uploads included (autograder zips
+    # are the biggest). Larger requests get a 413 before they are read.
+    MAX_CONTENT_LENGTH = int(os.getenv('MAX_UPLOAD_MB', '50')) * 1024 * 1024
+
 class TestConfig(Config):
     SQLALCHEMY_DATABASE_URI = 'sqlite:///:memory:'
     TESTING = True

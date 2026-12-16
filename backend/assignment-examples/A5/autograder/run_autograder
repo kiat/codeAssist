@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Grades A5 (stats.ipynb). Writes /autograder/results/results.json in Gradescope format.
+cd /autograder/source
+python3 grade_notebook.py

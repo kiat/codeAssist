@@ -2,7 +2,14 @@ import React, { useState, useEffect, useCallback, useRef, useContext } from "rea
 import { useParams, useNavigate } from "react-router-dom";
 import { PageHeader, message, Spin, Button, Modal } from "antd";
 import { GlobalContext } from "../../App";
-import CodeEditor from "../../components/CodeEditor";
+import Workspace from "../../components/workspace/Workspace";
+import {
+  ensureRequiredFiles,
+  filesAsText,
+  filesFromDraft,
+  sameFiles,
+  starterFiles,
+} from "../../components/workspace/workspaceUtils";
 import AIChatPanel from "../../components/AIChatPanel";
 import VersionHistoryModal from "../../components/VersionHistoryModal";
 import { getAssignment, getExtension } from "../../services/assignment";
@@ -11,21 +18,44 @@ import moment from "moment";
 
 /**
  * CodeEditorPage — the main page for inline code editing.
- * Left panel: CodeEditor with line numbers, auto-save, submit, feedback.
+ * Left panel: a VS Code-style multi-file Workspace (explorer, tabs, Monaco)
+ * with auto-save, run, submit and feedback.
  * Right panel: AIChatPanel for conversing with the AI agent.
+ *
+ * The page holds the whole workspace as files: [{ path, content }] and
+ * sends it to every endpoint. activePath is the open file, which Run runs.
  *
  * Route: /codeEditor/:assignmentId
  */
+const JAVA_MAIN_TEMPLATE = `public class Main {
+    public static void main(String[] args) {
+        System.out.println("Hello, world!");
+    }
+}
+`;
+
+/** The one file a student starts with when the instructor set no starter or required files. */
+function defaultFileFor(assignment) {
+  if (assignment?.language === "java") return { path: "Main.java", content: JAVA_MAIN_TEMPLATE };
+  const nameLower = assignment?.name?.toLowerCase().replace(/\s+/g, "_");
+  return { path: nameLower ? `${nameLower}.py` : "solution.py", content: "" };
+}
+
 export default function CodeEditorPage() {
   const { assignmentId } = useParams();
   const navigate = useNavigate();
   const { userInfo, courseInfo } = useContext(GlobalContext);
 
-  // Code state
-  const [code, setCode] = useState("# Write your solution here\n");
-  const [fileName, setFileName] = useState("solution.py");
-  // Set when the instructor requires a file name; the editor then locks it.
-  const [requiredFileName, setRequiredFileName] = useState(null);
+  // Workspace state
+  const [files, setFiles] = useState([{ path: "solution.py", content: "" }]);
+  const [activePath, setActivePath] = useState("solution.py");
+  // Instructor-required names; the explorer pins them (no rename or delete).
+  const [requiredFiles, setRequiredFiles] = useState([]);
+  // The workspace as last saved, for unsaved-change markers.
+  const [savedFiles, setSavedFiles] = useState(null);
+  // Latest files for handlers that run later (auto-save timer, AI chat, submit).
+  const filesRef = useRef(files);
+  filesRef.current = files;
   const [assignmentName, setAssignmentName] = useState("");
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -33,7 +63,7 @@ export default function CodeEditorPage() {
   // Auto-save state
   const [autoSaveStatus, setAutoSaveStatus] = useState("idle");
   const autoSaveTimerRef = useRef(null);
-  const lastSavedCodeRef = useRef(null);
+  const lastSavedFilesRef = useRef(null);
   const draftIdRef = useRef(null);
 
   // Version history
@@ -49,13 +79,13 @@ export default function CodeEditorPage() {
 
   // AI chat callback — uses the service helper which hits URL_PREFIX (localhost:5001)
   const handleAiChat = useCallback(
-    async (message, currentCode, promptId) => {
+    async (message, _codeText, promptId) => {
       try {
         const payload = {
           student_id: userInfo.id,
           assignment_id: assignmentId,
           message,
-          code: currentCode,
+          files: filesRef.current,
         };
         if (promptId) {
           payload.prompt_id = promptId;
@@ -78,7 +108,8 @@ export default function CodeEditorPage() {
       if (!userInfo?.id || !assignmentId) return;
       setLoading(true);
       try {
-        let required = null;
+        let required = [];
+        let initialFiles = null;
         // Fetch assignment info
         const [assignRes, extRes] = await Promise.all([
           getAssignment({ assignment_id: assignmentId }),
@@ -87,10 +118,9 @@ export default function CodeEditorPage() {
 
         if (assignRes?.data) {
           setAssignmentName(assignRes.data.name);
-          required = assignRes.data.submission_files?.[0] || null;
-          setRequiredFileName(required);
-          const nameLower = assignRes.data.name?.toLowerCase().replace(/\s+/g, "_");
-          setFileName(required || (nameLower ? `${nameLower}.py` : "solution.py"));
+          required = assignRes.data.submission_files || [];
+          setRequiredFiles(required);
+          initialFiles = starterFiles(assignRes.data, defaultFileFor(assignRes.data));
 
           if (assignRes.data.due_date) {
             setDueDate(moment(assignRes.data.due_date).valueOf());
@@ -113,14 +143,18 @@ export default function CodeEditorPage() {
           student_id: userInfo.id,
           assignment_id: assignmentId,
         });
-        if (draftRes?.data && draftRes.data.content) {
-          setCode(draftRes.data.content);
+        const draftFiles = filesFromDraft(draftRes?.data, required);
+        if (draftFiles) {
+          // The student's saved workspace, names included, across reloads and resubmits.
+          initialFiles = draftFiles;
           draftIdRef.current = draftRes.data.id;
-          lastSavedCodeRef.current = draftRes.data.content;
-          // Keep the student's chosen name across reloads and resubmits.
-          if (!required && draftRes.data.file_name) {
-            setFileName(draftRes.data.file_name);
-          }
+        }
+        initialFiles = ensureRequiredFiles(initialFiles || [{ path: "solution.py", content: "" }], required);
+        setFiles(initialFiles);
+        setActivePath(initialFiles[0].path);
+        if (draftFiles) {
+          lastSavedFilesRef.current = initialFiles;
+          setSavedFiles(initialFiles);
         }
       } catch (err) {
         console.error("Failed to load assignment:", err);
@@ -136,21 +170,21 @@ export default function CodeEditorPage() {
   const saveDraft = useCallback(
     async (isAuto = false) => {
       if (!userInfo?.id || !assignmentId) return;
-      if (code === lastSavedCodeRef.current && isAuto) return;
+      const current = filesRef.current;
+      if (isAuto && sameFiles(current, lastSavedFilesRef.current)) return;
 
       setAutoSaveStatus("saving");
       try {
-        const currentFileName = fileNameRef.current;
         const res = await saveCodeDraft({
           student_id: userInfo.id,
           assignment_id: assignmentId,
-          content: code,
-          file_name: currentFileName,
+          files: current,
           auto_saved: isAuto,
         });
 
         draftIdRef.current = res.data.id;
-        lastSavedCodeRef.current = code;
+        lastSavedFilesRef.current = current;
+        setSavedFiles(current);
         setAutoSaveStatus("saved");
 
         // Reset to idle after 3 seconds
@@ -160,26 +194,21 @@ export default function CodeEditorPage() {
         setAutoSaveStatus("error");
       }
     },
-    [code, userInfo?.id, assignmentId]
+    [userInfo?.id, assignmentId]
   );
 
   // Ref to hold latest saveDraft for use in intervals/handlers
   const saveDraftRef = useRef(saveDraft);
   saveDraftRef.current = saveDraft;
 
-  // Auto-save: save every 30 seconds if code has changed
-  const codeRef = useRef(code);
-  codeRef.current = code;
-  const fileNameRef = useRef(fileName);
-  fileNameRef.current = fileName;
+  // Auto-save: save every 30 seconds if any file has changed
   const autoSaveStatusRef = useRef(autoSaveStatus);
   autoSaveStatusRef.current = autoSaveStatus;
 
   useEffect(() => {
     autoSaveTimerRef.current = setInterval(() => {
       if (
-        codeRef.current &&
-        codeRef.current !== lastSavedCodeRef.current &&
+        !sameFiles(filesRef.current, lastSavedFilesRef.current) &&
         autoSaveStatusRef.current !== "saving"
       ) {
         saveDraftRef.current(true);
@@ -203,9 +232,12 @@ export default function CodeEditorPage() {
 
   const [running, setRunning] = useState(false);
 
+  const hasCode = files.some((f) => f.content.trim());
+
   const handleRun = useCallback(async () => {
-    if (!code.trim()) {
-      message.error("Cannot run empty code");
+    const active = files.find((f) => f.path === activePath);
+    if (!active || !active.content.trim()) {
+      message.error("Cannot run an empty file");
       return;
     }
     setRunOutput(null);
@@ -214,8 +246,8 @@ export default function CodeEditorPage() {
       const res = await runCode({
         student_id: userInfo.id,
         assignment_id: assignmentId,
-        content: code,
-        file_name: fileName,
+        files,
+        entry_point: activePath,
       });
       setRunOutput(res.data);
       if (res.data.passed) {
@@ -230,11 +262,11 @@ export default function CodeEditorPage() {
     } finally {
       setRunning(false);
     }
-  }, [code, userInfo?.id, assignmentId, fileName]);
+  }, [files, activePath, userInfo?.id, assignmentId]);
 
   // Submit code for grading
   const handleSubmit = useCallback(async () => {
-    if (!code.trim()) {
+    if (!hasCode) {
       message.error("Cannot submit empty code");
       return;
     }
@@ -255,8 +287,7 @@ export default function CodeEditorPage() {
           const res = await submitCode({
             student_id: userInfo.id,
             assignment_id: assignmentId,
-            content: code,
-            file_name: fileName,
+            files: filesRef.current,
           });
 
           message.success("Code submitted successfully!");
@@ -269,13 +300,13 @@ export default function CodeEditorPage() {
         }
       },
     });
-  }, [code, userInfo?.id, assignmentId, fileName, checkDueDate, navigate]);
+  }, [hasCode, userInfo?.id, assignmentId, checkDueDate, navigate]);
 
   // Request feedback — sends the code to the AI chat panel for review
   const chatPanelRef = useRef(null);
 
   const handleRequestFeedback = useCallback(async () => {
-    if (!code.trim()) {
+    if (!hasCode) {
       message.error("Cannot request feedback on empty code");
       return;
     }
@@ -284,13 +315,17 @@ export default function CodeEditorPage() {
     if (chatPanelRef.current) {
       chatPanelRef.current.sendMessage("Please review my code and provide feedback on correctness, style, and potential improvements.");
     }
-  }, [code]);
+  }, [hasCode]);
 
   // Handle selecting a version from history
-  const handleSelectVersion = useCallback((content) => {
-    setCode(content);
+  const handleSelectVersion = useCallback((draft) => {
+    const restored = filesFromDraft(draft, requiredFiles);
+    if (!restored) return;
+    const next = ensureRequiredFiles(restored, requiredFiles);
+    setFiles(next);
+    setActivePath((path) => (next.some((f) => f.path === path) ? path : next[0].path));
     message.success("Version restored");
-  }, []);
+  }, [requiredFiles]);
 
   // Ctrl+S keyboard shortcut
   useEffect(() => {
@@ -332,24 +367,19 @@ export default function CodeEditorPage() {
       <div style={styles.content}>
         {/* Left: Code Editor */}
         <div style={styles.editorPanel}>
-          <CodeEditor
-            value={code}
-            onChange={setCode}
-            onSave={() => saveDraft(false)}
+          <Workspace
+            files={files}
+            onFilesChange={setFiles}
+            activePath={activePath}
+            onActivePathChange={setActivePath}
+            savedFiles={savedFiles || []}
+            requiredFiles={requiredFiles}
+            onSave={() => saveDraftRef.current(false)}
             onSubmit={handleSubmit}
             onRun={handleRun}
             onRequestFeedback={handleRequestFeedback}
             onOpenHistory={() => setHistoryOpen(true)}
             autoSaveStatus={autoSaveStatus}
-            fileName={fileName}
-            fileNameLocked={!!requiredFileName}
-            onFileNameChange={(name) => {
-              setFileName(name);
-              // saveDraft reads the ref, which only updates on the next render.
-              fileNameRef.current = name;
-              saveDraftRef.current(false);
-            }}
-            language="python"
             readOnly={submitting}
           />
           {runOutput && (
@@ -405,7 +435,7 @@ export default function CodeEditorPage() {
           <AIChatPanel
             ref={chatPanelRef}
             onSendMessage={handleAiChat}
-            code={code}
+            code={filesAsText(files)}
             disabled={submitting}
             assignmentId={assignmentId}
             studentId={userInfo?.id}

@@ -1,4 +1,5 @@
-from flask import jsonify
+from flask import current_app, jsonify
+from werkzeug.exceptions import RequestEntityTooLarge
 
 class BadRequestError(Exception):
     status_code = 400
@@ -89,3 +90,12 @@ def register_error_handlers(app):
     @app.errorhandler(TooManyRequestsError)
     def handle_too_many_requests(error):
         return jsonify({"message": str(error)}), error.status_code
+
+    # Raised by Flask when a request is over MAX_CONTENT_LENGTH.
+    @app.errorhandler(RequestEntityTooLarge)
+    def handle_request_too_large(error):
+        limit = current_app.config.get("MAX_CONTENT_LENGTH")
+        message = "Upload is too large"
+        if limit:
+            message += f" (limit {limit // (1024 * 1024)} MB)"
+        return jsonify({"message": message}), 413

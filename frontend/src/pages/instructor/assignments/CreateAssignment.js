@@ -28,6 +28,7 @@ import {
   message,
 } from "antd";
 import { useEffect, useState, useCallback } from "react";
+import StarterFilesInput from "../../../components/StarterFilesInput";
 import { useParams } from "react-router-dom";
 import moment from "moment";
 
@@ -65,6 +66,8 @@ export default ({
   const enableCodeEditor = Form.useWatch("enable_code_editor", form);
   const allowLateSubmissions = Form.useWatch("allowLateSubmissions", form);
   const isAssignmentVertex = isVertexProvider(selectedAiProvider);
+  // The dry run needs the language before the assignment exists.
+  const selectedLanguage = Form.useWatch("language", form) || "python";
 
   const [configureAutograderNow, setConfigureAutograderNow] = useState(false);
   const [autograderFile, setAutograderFile] = useState(null);
@@ -215,6 +218,8 @@ export default ({
         allow_file_upload: values.allow_file_upload !== false,
         enable_code_editor: !!values.enable_code_editor,
         submission_files: values.submission_files || [],
+        starter_files: values.starter_files || [],
+        language: values.language || "python",
         ai_feedback_enabled: !!values.ai_feedback_enabled,
         use_course_ai_default: values.use_course_ai_default !== false,
         ai_feedback_provider:
@@ -384,6 +389,7 @@ export default ({
                   autograder: { operation: "zip", timeout: "300" },
                   allow_file_upload: true,
                   enable_code_editor: false,
+                  language: "python",
                   use_course_ai_default: true,
                   ai_feedback_style: "balanced",
                   ai_feedback_vertex_location: "",
@@ -582,6 +588,20 @@ export default ({
                     )}
 
                     <Form.Item
+                      label="Language"
+                      name="language"
+                      tooltip="Sets the editor's default file, how Run runs code, and the container limits. Java runs files that have a main method."
+                    >
+                      <Select
+                        aria-label="Programming language"
+                        options={[
+                          { value: "python", label: "Python" },
+                          { value: "java", label: "Java" },
+                        ]}
+                      />
+                    </Form.Item>
+
+                    <Form.Item
                       label="Required File Name(s)"
                       name="submission_files"
                       tooltip="The exact name your autograder copies from /autograder/submission/, e.g. calculator.py. Students cannot change it. Leave empty to let students choose."
@@ -593,6 +613,14 @@ export default ({
                         placeholder="e.g. calculator.py"
                         aria-label="Required file names"
                       />
+                    </Form.Item>
+
+                    <Form.Item
+                      label="Starter Files"
+                      name="starter_files"
+                      tooltip="Files every student's code editor starts with, e.g. a template with function stubs. Students who already have a draft keep their own files."
+                    >
+                      <StarterFilesInput />
                     </Form.Item>
 
                     <Form.Item
@@ -835,6 +863,7 @@ export default ({
         autograderFile={autograderFile}
         onSuccess={handleAutograderSuccess}
         courseId={courseId}
+        language={selectedLanguage}
       />
 
       {resultsModalOpen && (

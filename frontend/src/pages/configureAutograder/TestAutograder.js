@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Button, Form, Modal, Radio, Select, Typography, Upload, message } from "antd";
 import { useNavigate } from "react-router-dom";
 
-export default ({ open, onCancel, autograderFile, onSuccess, assignmentId, courseId }) => {
+export default ({ open, onCancel, autograderFile, onSuccess, assignmentId, courseId, language }) => {
   const [uploadedSubmission, setUploadedSubmission] = useState(null);
   const [uploadedAutograder, setUploadedAutograder] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -26,6 +26,8 @@ export default ({ open, onCancel, autograderFile, onSuccess, assignmentId, cours
     // when the assignment has not been created yet.
     if (assignmentId) formData.append("assignment_id", assignmentId);
     if (courseId) formData.append("course_id", courseId);
+    // Without an assignment yet, the backend needs the language for the container limits.
+    if (language) formData.append("language", language);
 
     setLoading(true);
     try {
