@@ -76,7 +76,8 @@ ZIP submissions are supported through a source extraction pipeline.
 
 The extractor:
 
-- reads supported source files
+- reads supported source files and notebooks (every file of a multi-file submission)
+- adds `.txt` and `.md` notes after the code when they fit the size limits, and skips them otherwise; data files such as `.csv` and `.json` are left out
 - validates archive paths
 - limits archive size
 - prevents unsafe extraction behavior

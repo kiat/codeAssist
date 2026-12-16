@@ -26,7 +26,7 @@ def test_extract_submission_source_reads_supported_files_from_zip(tmp_path):
     with zipfile.ZipFile(zip_path, "w") as archive:
         archive.writestr("main.py", "print('main')\n")
         archive.writestr("helpers/util.py", "def helper(): return 1\n")
-        archive.writestr("README.md", "not source")
+        archive.writestr("data.json", "{}")
         archive.writestr("../evil.py", "print('evil')\n")
 
     extracted = extract_submission_source(zip_path)
@@ -35,7 +35,7 @@ def test_extract_submission_source_reads_supported_files_from_zip(tmp_path):
     assert "print('main')" in extracted
     assert "File: helpers/util.py" in extracted
     assert "def helper()" in extracted
-    assert "README.md" not in extracted
+    assert "data.json" not in extracted
     assert "evil" not in extracted
 
 
@@ -139,3 +139,30 @@ def test_is_safe_archive_member_rejects_path_traversal_and_drive_paths():
     assert is_safe_archive_member("/main.py") is False
     assert is_safe_archive_member("C:/main.py") is False
     assert is_safe_archive_member("node_modules/package/index.js") is False
+
+
+def test_zip_extraction_includes_notes_after_the_code(tmp_path):
+    zip_path = tmp_path / "submission.zip"
+    with zipfile.ZipFile(zip_path, "w") as archive:
+        archive.writestr("NOTES.md", "I used a dict for speed.")
+        archive.writestr("calc.py", "x = 1")
+        archive.writestr("notes.txt", "see NOTES.md")
+        archive.writestr("data.csv", "a,b\n1,2")
+
+    text = extract_submission_source(zip_path)
+
+    assert text.index("File: calc.py") < text.index("File: NOTES.md") < text.index("File: notes.txt")
+    assert "I used a dict for speed." in text
+    assert "data.csv" not in text
+
+
+def test_zip_extraction_skips_notes_that_do_not_fit(tmp_path):
+    zip_path = tmp_path / "submission.zip"
+    with zipfile.ZipFile(zip_path, "w") as archive:
+        archive.writestr("big.txt", "x" * 300_000)
+        archive.writestr("calc.py", "x = 1")
+
+    text = extract_submission_source(zip_path)
+
+    assert "File: calc.py" in text
+    assert "big.txt" not in text

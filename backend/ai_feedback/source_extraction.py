@@ -17,6 +17,12 @@ SUPPORTED_SOURCE_EXTENSIONS = {
     ".rs",
 }
 
+# Plain-text files students submit with their code (notes, READMEs). They go
+# to the AI when they fit the limits; one that doesn't is skipped instead of
+# failing the feedback. Data files (.csv, .json) are left out on purpose: they
+# can be large and say little about the code.
+SUPPORTED_TEXT_EXTENSIONS = {".txt", ".md"}
+
 IGNORED_PATH_PARTS = {
     "__macosx",
     ".git",
@@ -192,6 +198,7 @@ def read_notebook_source_file(file_path):
 
 def extract_source_from_zip(file_path):
     sections = []
+    has_code = False  # notes alone are not enough for feedback
     total_size = 0
 
     try:
@@ -203,6 +210,8 @@ def extract_source_from_zip(file_path):
                     "AI feedback could not be generated because the ZIP file contains too many files."
                 )
 
+            # Notes last, so they can only use space the code didn't need.
+            members.sort(key=lambda m: Path(m.filename).suffix.lower() in SUPPORTED_TEXT_EXTENSIONS)
             for member in members:
                 if not is_safe_archive_member(member.filename):
                     continue
@@ -227,8 +236,15 @@ def extract_source_from_zip(file_path):
                             "AI feedback could not be generated because the source files in the ZIP archive are too large."
                         )
                     sections.append(f"File: {member.filename}\n{content}")
+                    has_code = True
                     continue
-                if extension not in SUPPORTED_SOURCE_EXTENSIONS:
+                if extension in SUPPORTED_TEXT_EXTENSIONS:
+                    if (
+                        member.file_size > MAX_SOURCE_FILE_SIZE
+                        or total_size + member.file_size > MAX_TOTAL_SOURCE_SIZE
+                    ):
+                        continue
+                elif extension not in SUPPORTED_SOURCE_EXTENSIONS:
                     continue
 
                 raw_content, total_size = _read_zip_member_with_limits(
@@ -242,6 +258,7 @@ def extract_source_from_zip(file_path):
                     content = raw_content.decode("utf-8", errors="replace")
 
                 sections.append(_format_zip_source(member.filename, content))
+                has_code = has_code or extension not in SUPPORTED_TEXT_EXTENSIONS
     except zipfile.BadZipFile as exc:
         raise SourceExtractionError(
             "AI feedback could not be generated because the uploaded ZIP file could not be read."
@@ -251,7 +268,7 @@ def extract_source_from_zip(file_path):
             "AI feedback could not be generated because the uploaded ZIP file could not be opened."
         ) from exc
 
-    if not sections:
+    if not has_code:
         raise SourceExtractionError(
             "AI feedback could not be generated because no supported source files were found in the uploaded ZIP file."
         )
